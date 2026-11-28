@@ -70,7 +70,7 @@ PLANETS = [
            backdrop=(220, 170, 120), orbit_color=(170, 210, 240),
            desc="An ice shell over a black ocean. Crushing pressure below half depth; brutal cold.",
            hazard_text=("Sub-ice pressure below 50% depth", "Extreme cold slows unheated drills")),
-    Planet("io", "Io", 3, 0.6, 70, 150, 72, 140, 18000, 20,
+    Planet("io", "Io", 3, 0.6, 55, 150, 72, 140, 18000, 20,
            ("lava", "heat", "gas"),
            (("pyro", 0.0, 1.0, 9, (2, 5)), ("biomerc", 0.25, 1.0, 5, (1, 3)), ("iron", 0.0, 1.0, 6, (3, 5)),
             ("silicon", 0.0, 1.0, 4, (2, 4))),

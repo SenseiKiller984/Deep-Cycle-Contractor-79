@@ -51,6 +51,7 @@ class UI:
         self._wrap_cache = {}
         self._hot = None
         self._last_hot = None
+        self.clip = None
 
     # -- frame lifecycle -------------------------------------------------------
     def begin(self, events):
@@ -72,11 +73,22 @@ class UI:
             elif e.type == pygame.MOUSEWHEEL:
                 self.wheel += e.y
 
+    def push_clip(self, surf, rect):
+        self.clip = pygame.Rect(rect)
+        surf.set_clip(self.clip)
+
+    def pop_clip(self, surf):
+        self.clip = None
+        surf.set_clip(None)
+
+    def _in_clip(self, pos):
+        return self.clip is None or self.clip.collidepoint(pos)
+
     def hover(self, rect) -> bool:
-        return pygame.Rect(rect).collidepoint(self.mouse)
+        return pygame.Rect(rect).collidepoint(self.mouse) and self._in_clip(self.mouse)
 
     def clicked(self, rect) -> bool:
-        if self.click and pygame.Rect(rect).collidepoint(self.click):
+        if self.click and pygame.Rect(rect).collidepoint(self.click) and self._in_clip(self.click):
             self.click = None
             return True
         return False
@@ -162,7 +174,7 @@ class UI:
     def button(self, surf, rect, label, enabled=True, color=C.CRT, size=15, selected=False, tooltip=None,
                sound="click", bold=True):
         rect = pygame.Rect(rect)
-        hovered = rect.collidepoint(self.mouse)
+        hovered = self.hover(rect)
         if hovered:
             self._hot = (rect.x, rect.y, label)
             if tooltip:
@@ -184,7 +196,7 @@ class UI:
             if sound:
                 self.app.audio.play(sound)
             return True
-        if not enabled and self.click and rect.collidepoint(self.click):
+        if not enabled and self.click and rect.collidepoint(self.click) and self._in_clip(self.click):
             self.click = None
             self.app.audio.play("error")
         return False

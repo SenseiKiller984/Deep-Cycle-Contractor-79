@@ -196,7 +196,7 @@ def _autopilot_target(state):
         if pd.get("gate") and pd["gate"].get("level", 0) > 0:
             continue  # the gate handles it
         w = depot_weight(pd["depot"]) - inbound.get(p.key, 0) * cap
-        if w < cap * 0.25:
+        if w < min(cap * 0.25, 40.0):
             continue
         if state.credits < fuel_cost(state, p.key):
             continue
