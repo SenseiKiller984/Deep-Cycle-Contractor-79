@@ -1,0 +1,178 @@
+"""Workshop catalogue: rig upgrades, gear, fleet tech, relics and Earth megaprojects.
+
+Material costs are always paid in refined ingots from the Earth Vault.
+"""
+
+# --- Rig upgrades (levelled) -------------------------------------------------
+RIG_UPGRADES = {
+    "drill": {
+        "name": "Drill Assembly",
+        "levels": ["Rotary Bit Mk.I", "Carbide Auger Mk.II", "Plasma Lance Mk.III", "Laser Splitter Mk.IV",
+                   "Resonant Bore Mk.V", "Singularity Drill Mk.VI"],
+        "values": [1.0, 1.45, 2.0, 2.8, 3.8, 5.2],
+        "unit": "x drill power",
+        "costs": [None, (700, {"iron": 6}), (3200, {"iron": 10, "titanium": 8}),
+                  (11000, {"titanium": 14, "pyro": 12}), (38000, {"graviton": 12, "cryo": 10}),
+                  (120000, {"chrono": 10, "neutronium": 3})],
+    },
+    "hull": {
+        "name": "Hull Plating",
+        "levels": ["Sheet Steel", "Ferrite Ribbing", "Titanium-V Shell", "Pyro-Ceramic Armour",
+                   "Graviton Lattice", "Neutronium Weave"],
+        "values": [100, 150, 220, 320, 460, 660],
+        "unit": "hull",
+        "costs": [None, (500, {"iron": 5}), (2400, {"titanium": 8}), (9000, {"titanium": 12, "pyro": 8}),
+                  (30000, {"graviton": 10, "biomerc": 4}), (100000, {"neutronium": 2, "darkmatter": 6})],
+    },
+    "energy": {
+        "name": "Energy Cells",
+        "levels": ["Lead-Acid Stack", "Silicon Cells", "Fusion Micro-Cell", "Bio-Mercurite Battery",
+                   "Aether Capacitor", "Zero-Point Core"],
+        "values": [100, 150, 220, 320, 460, 660],
+        "unit": "energy",
+        "costs": [None, (450, {"silicon": 6}), (2200, {"silicon": 10, "iron": 6}), (8500, {"biomerc": 3, "pyro": 8}),
+                  (28000, {"cryo": 8, "biomerc": 6}), (95000, {"darkmatter": 6, "chrono": 6})],
+    },
+    "cargo": {
+        "name": "Cargo Bay",
+        "levels": ["Skid Hopper", "Riveted Bins", "Compression Hold", "Sorting Hold", "Graviton Hold",
+                   "Pocket-Space Hold"],
+        "values": [12, 18, 26, 36, 50, 70],
+        "unit": "slots",
+        "costs": [None, (400, {"iron": 4}), (1900, {"iron": 8, "silicon": 6}), (7500, {"titanium": 10}),
+                  (26000, {"graviton": 12}), (90000, {"graviton": 20, "chrono": 6})],
+    },
+    "thrusters": {
+        "name": "Thrusters",
+        "levels": ["Cold-Gas Jets", "Chemical Boosters", "Pyro Nozzles", "Ion Lifters", "Fusion Lifters",
+                   "Graviton Drive"],
+        "values": [1.0, 1.25, 1.55, 1.9, 2.35, 2.9],
+        "unit": "x thrust",
+        "costs": [None, (500, {"iron": 5}), (2600, {"pyro": 6}), (9500, {"pyro": 10, "titanium": 8}),
+                  (32000, {"cryo": 8, "graviton": 8}), (110000, {"graviton": 24, "neutronium": 2})],
+    },
+    "coolant": {
+        "name": "Coolant System",
+        "levels": ["Radiator Fins", "Water Loop", "Pulsed Laser Cooling", "Cryo Jacket", "Superconductor Loop",
+                   "Entropy Sink"],
+        "values": [1.0, 1.3, 1.7, 2.2, 2.8, 3.6],
+        "unit": "x cooling",
+        "costs": [None, (450, {"ice": 6}), (2000, {"ice": 10, "silicon": 6}), (8000, {"cryo": 2, "ice": 14}),
+                  (27000, {"cryo": 10}), (90000, {"cryo": 18, "darkmatter": 4})],
+    },
+}
+RIG_ORDER = ["drill", "hull", "energy", "cargo", "thrusters", "coolant"]
+
+# weight limit scales with the thruster level
+WEIGHT_LIMIT = [60, 90, 140, 230, 380, 640]
+
+
+# --- Gear (one-off, some require a Constellation licence) ------------------------
+GEAR = {
+    "scanner": {"name": "Deep Scanner", "license": None, "cost": (900, {"silicon": 4}),
+                "desc": "[F] sonar ping reveals ore within 14 tiles for a few seconds."},
+    "percussion": {"name": "Percussion Drill Head", "license": "lic:percussion", "cost": (1500, {"iron": 8}),
+                   "desc": "Impact-percussion head. Mines Lunar Titanium-V at full speed without ricochet."},
+    "thermal": {"name": "Thermal Shielding", "license": "lic:thermal", "cost": (6000, {"pyro": 10}),
+                "desc": "Lava contact damage -75%, ignore hot ambient temperatures."},
+    "anchor": {"name": "Heavy Anchor Hydraulics", "license": "lic:anchor", "cost": (5000, {"titanium": 10}),
+               "desc": "Auto-anchors while drilling. Ignores graviton collapses and gravity storms."},
+    "pressure": {"name": "Pressure Plating", "license": "lic:pressure", "cost": (9000, {"titanium": 16}),
+                 "desc": "Immune to Europa's sub-ice pressure damage."},
+    "preheater": {"name": "Thermal Pre-Heater", "license": "lic:preheater", "cost": (9000, {"pyro": 12}),
+                  "desc": "Pre-heats bits: Cryo-Aetherite and extreme cold no longer slow drilling."},
+    "containment": {"name": "Magnetic Containment Field", "license": "lic:containment",
+                    "cost": (12000, {"titanium": 12, "silicon": 10}),
+                    "desc": "Traps Bio-Mercurite in place so it cannot flee your drill."},
+    "phase_anchor": {"name": "Phase-Anchor Drill", "license": "lic:phase", "cost": (30000, {"graviton": 16}),
+                     "desc": "Freezes Chrono-Ferrite in time while you drill it."},
+    "radiation": {"name": "Radiation Hardening Suite", "license": "lic:radiation",
+                  "cost": (50000, {"cryo": 12, "titanium": 20}),
+                  "desc": "Immune to Magnetar Core radiation."},
+}
+GEAR_ORDER = ["scanner", "percussion", "thermal", "anchor", "pressure", "preheater", "containment",
+              "phase_anchor", "radiation"]
+
+
+# --- Fleet ----------------------------------------------------------------------
+ENGINES = [
+    {"name": "Chemical", "speed": 1.0, "fuel": 1.0, "license": None, "cost": None},
+    {"name": "Ion", "speed": 1.6, "fuel": 0.8, "license": "lic:ion", "cost": (6000, {"silicon": 12})},
+    {"name": "Fusion", "speed": 2.6, "fuel": 0.6, "license": "lic:fusion", "cost": (25000, {"pyro": 15, "ice": 20})},
+    {"name": "Antimatter", "speed": 4.0, "fuel": 0.45, "license": "lic:antimatter",
+     "cost": (90000, {"darkmatter": 6, "cryo": 10})},
+]
+BAYS = [
+    {"cap": 80, "cost": None},
+    {"cap": 130, "cost": (1800, {"iron": 10})},
+    {"cap": 200, "cost": (6000, {"titanium": 12})},
+    {"cap": 320, "cost": (18000, {"titanium": 20, "graviton": 6})},
+    {"cap": 500, "cost": (50000, {"graviton": 18})},
+    {"cap": 800, "cost": (140000, {"graviton": 30, "neutronium": 2})},
+]
+SHIELDS = [
+    {"name": "Bare Hull", "loss": 0.12, "cost": None},
+    {"name": "Ceramic Tiles", "loss": 0.07, "cost": (1500, {"silicon": 6})},
+    {"name": "Pyro Heat-Shield", "loss": 0.03, "cost": (7000, {"pyro": 12})},
+    {"name": "Superconducting Shield", "loss": 0.0, "cost": (26000, {"cryo": 8})},
+]
+FLEET_GEAR = {
+    "autopilot": {"name": "Autopilot AI", "license": "lic:autopilot", "cost": (2500, {"silicon": 6}),
+                  "desc": "Idle freighters auto-dispatch to depots on automated schedules."},
+    "turrets": {"name": "Defense Turrets", "license": "lic:turrets", "cost": (8000, {"iron": 12, "titanium": 6}),
+                "desc": "Fleet ignores space-debris and pirate cargo losses."},
+}
+SHIP_NAMES = ["HX-01 Mule", "HX-02 Pack Ox", "HX-03 Long Haul", "HX-04 Tortoise", "HX-05 Ferrous Dawn",
+              "HX-06 Big Bertha", "HX-07 Ceres Belle", "HX-08 Night Freight", "HX-09 Ironside", "HX-10 Bulk Star",
+              "HX-11 Hauler Prime", "HX-12 Last Barge"]
+MAX_SHIPS = 12
+
+
+def ship_cost(n_owned: int) -> int:
+    return int(1800 * (1.7 ** max(0, n_owned - 1)))
+
+
+def drone_cost(n_owned: int) -> int:
+    return int(1200 * (1.22 ** n_owned))
+
+
+MASS_DRIVER_COST = (20000, {"titanium": 25, "iron": 20})
+GATE_COST = (60000, {"cryo": 20, "graviton": 20, "titanium": 15})
+GATE_LEVELS = [0, 3.0, 8.0, 18.0, 40.0]           # weight units / second
+GATE_STRAIN = [0, 10.0, 35.0, 65.0, 92.0]         # stability equilibrium loss
+DRIVER_RATE = 2.2                                  # weight units / second
+
+# --- Relics (black-market rewards) ---------------------------------------------------
+RELICS = {
+    "halo_lens": ("Fractured Halo Lens", {"drill_speed": 0.12}),
+    "ceres_compass": ("Pilot's Compass of Ceres", {"ship_speed": 0.12}),
+    "obsidian_glass": ("Obsidian Hourglass", {"refine_speed": 0.2}),
+    "signal_shard": ("SIGNAL-79 Memory Shard", {"insight_gain": 0.15}),
+    "broker_ledger": ("Broker's Black Ledger", {"contract_payout": 0.15}),
+    "void_seed": ("Void Seed", {"rare_yield": 0.1}),
+    "mercury_heart": ("Mercurial Heart", {"drone_yield": 0.2}),
+    "aether_bell": ("Aether Bell", {"gate_stability": 0.15}),
+    "titan_rivet": ("Titan's Last Rivet", {"hull": 0.15}),
+    "solar_coal": ("Ember of Old Sol", {"heat_tolerance": 0.2}),
+    "atlas_strap": ("Atlas Cargo Strap", {"cargo_cap": 0.15, "weight_limit": 0.15}),
+    "market_idol": ("Gilded Market Idol", {"market_price": 0.1}),
+}
+
+# --- Earth megaprojects (each worth 20% Earth recovery) ---------------------------------
+MEGAPROJECTS = [
+    {"key": "recycling_ring", "name": "Orbital Recycling Ring",
+     "desc": "Re-open the scrap orbitals so Earth can feed its own foundries.",
+     "needs": {"iron": 60, "silicon": 40, "ice": 30}, "credits": 8000},
+    {"key": "lunar_shield", "name": "Lunar Shield Grid",
+     "desc": "Titanium-V and Pyro shield arrays to stop the debris rain over the megacities.",
+     "needs": {"titanium": 90, "pyro": 50, "silicon": 40}, "credits": 25000},
+    {"key": "city_delta", "name": "Orbital City Delta",
+     "desc": "A habitat ring for ten million refugees from the dust belts.",
+     "needs": {"titanium": 200, "graviton": 70, "iron": 150}, "credits": 70000},
+    {"key": "reclamation_spire", "name": "Atmospheric Reclamation Spire",
+     "desc": "Superconducting scrubbers to pull the ash out of the sky.",
+     "needs": {"cryo": 70, "biomerc": 50, "pyro": 80}, "credits": 160000},
+    {"key": "central_gateway", "name": "Earth Central Gateway",
+     "desc": "The hub of the Aether network. When it opens, Earth is whole again.",
+     "needs": {"chrono": 40, "darkmatter": 25, "neutronium": 6}, "credits": 400000},
+]

@@ -1,0 +1,992 @@
+"""Background simulation and economy rules.
+
+``update`` runs every frame in every scene, so freighters keep flying, gates keep
+humming and drones keep digging while you are underground or browsing the terminal.
+"""
+
+import math
+
+from . import config as C
+from .data import upgrades as U
+from .data.ores import INGOT_MULT, ORE_BY_KEY, ORE_INDEX, ORES
+from .data.planets import PLANETS, PLANET_BY_KEY, mass_driver_allowed
+from .state import _new_ship, new_game
+
+FACTIONS = {
+    "consortium": ("Earth Megacity Consortium", C.GOLD),
+    "helion": ("Helion Freight Union", C.AMBER),
+    "ferrosynd": ("Ferro-Synd Black Market", C.RED),
+    "signal": ("SIGNAL-79 // unidentified AI", C.CYAN),
+    "academy": ("Deep-Core Survey Academy", C.GREEN),
+}
+
+DELIVERY_QTY = {1: (14, 34), 2: (10, 22), 3: (6, 13), 4: (4, 9), 5: (1, 3)}
+HARVEST_QTY = {1: (8, 16), 2: (6, 12), 3: (4, 8), 4: (3, 6), 5: (1, 2)}
+BOARD_SIZE = 5
+BOARD_REFRESH = 120.0
+
+
+# ======================================================================================
+# main tick
+# ======================================================================================
+def update(state, dt):
+    state.sim_time += dt
+    state.play_time += dt
+    st = state.stats()
+    _tick_fleet(state, st, dt)
+    _tick_drivers(state, st, dt)
+    _tick_gates(state, st, dt)
+    _tick_drones(state, st, dt)
+    _tick_refinery(state, st, dt)
+    _tick_market(state, dt)
+    _tick_contracts(state, st, dt)
+
+
+# ======================================================================================
+# helpers
+# ======================================================================================
+def depot_weight(depot: dict) -> float:
+    return sum(ORE_BY_KEY[k].weight * n for k, n in depot.items())
+
+
+def depot_units(depot: dict) -> int:
+    return int(sum(depot.values()))
+
+
+def depot_value(depot: dict) -> float:
+    return sum(ORE_BY_KEY[k].value * n for k, n in depot.items())
+
+
+def _take(store, key, n):
+    have = store.get(key, 0)
+    n = min(have, n)
+    if n <= 0:
+        return 0
+    if have - n <= 0:
+        store.pop(key, None)
+    else:
+        store[key] = have - n
+    return n
+
+
+def _add(store, key, n):
+    if n <= 0:
+        return
+    store[key] = store.get(key, 0) + n
+
+
+def _best_unit(depot):
+    """Highest value-density unit in a depot (graviton's negative mass counts as light)."""
+    best, best_score = None, -1
+    for k, n in depot.items():
+        if n <= 0:
+            continue
+        o = ORE_BY_KEY[k]
+        score = o.value / max(0.5, o.weight)
+        if score > best_score:
+            best, best_score = k, score
+    return best
+
+
+# ======================================================================================
+# fleet (Logistics Phase 1)
+# ======================================================================================
+def fuel_cost(state, planet_key) -> int:
+    p = PLANET_BY_KEY[planet_key]
+    return int(round(p.travel * 2.0 * state.stats().ship_fuel))
+
+
+def ship_capacity(state) -> float:
+    st = state.stats()
+    return st.ship_cap * (1.5 if st.has("ks:massslip") else 1.0)
+
+
+def dispatch(state, ship_index, planet_key):
+    ships = state.fleet["ships"]
+    if not (0 <= ship_index < len(ships)):
+        return False, "No such freighter"
+    ship = ships[ship_index]
+    if ship["state"] != "idle":
+        return False, "Freighter is busy"
+    if not state.planets[planet_key]["unlocked"]:
+        return False, "Route not licensed"
+    cost = fuel_cost(state, planet_key)
+    if state.credits < cost:
+        return False, f"Need {cost} cr for fuel"
+    state.credits -= cost
+    st = state.stats()
+    t = PLANET_BY_KEY[planet_key].travel / st.ship_speed
+    ship.update(state="outbound", planet=planet_key, t=t, total=t, cargo={})
+    return True, f"{ship['name']} launched for {PLANET_BY_KEY[planet_key].name} (-{cost} cr fuel)"
+
+
+def first_idle_ship(state):
+    for i, ship in enumerate(state.fleet["ships"]):
+        if ship["state"] == "idle":
+            return i
+    return None
+
+
+def _load_cargo(depot, cap):
+    cargo = {}
+    weight = 0.0
+    keys = sorted(depot.keys(), key=lambda k: (ORE_BY_KEY[k].weight > 0,
+                                               -ORE_BY_KEY[k].value / max(0.5, ORE_BY_KEY[k].weight)))
+    for key in keys:
+        n = depot.get(key, 0)
+        w = ORE_BY_KEY[key].weight
+        if w <= 0:
+            take = n
+        else:
+            take = min(n, int(max(0.0, cap - weight) // w))
+        if take > 0:
+            _take(depot, key, take)
+            cargo[key] = take
+            weight += take * w
+    return cargo, weight
+
+
+def _tick_fleet(state, st, dt):
+    ships = state.fleet["ships"]
+    for ship in ships:
+        if ship["state"] == "outbound":
+            ship["t"] -= dt
+            if ship["t"] <= 0:
+                p = PLANET_BY_KEY[ship["planet"]]
+                depot = state.planets[p.key]["depot"]
+                cap = ship_capacity(state)
+                cargo, weight = _load_cargo(depot, cap)
+                ship["cargo"] = cargo
+                base = p.travel / st.ship_speed
+                load = weight / max(1.0, st.ship_cap)
+                if st.has("ks:massslip") and load > 1.0:
+                    t = base / 1.5
+                else:
+                    t = base * (1 + 0.35 * max(0.0, min(1.0, load)))
+                if st.has("ks:dropship"):
+                    t *= 0.65
+                ship.update(state="return", t=t, total=t)
+        elif ship["state"] == "return":
+            ship["t"] -= dt
+            if ship["t"] <= 0:
+                _ship_arrive(state, st, ship)
+    if state.fleet.get("autopilot"):
+        for i, ship in enumerate(ships):
+            if ship["state"] != "idle":
+                continue
+            target = _autopilot_target(state)
+            if target is None:
+                break
+            ok, _ = dispatch(state, i, target)
+            if not ok:
+                break
+
+
+def _autopilot_target(state):
+    cap = ship_capacity(state)
+    best, best_score = None, 0.0
+    inbound = {}
+    for ship in state.fleet["ships"]:
+        if ship["state"] == "outbound":
+            inbound[ship["planet"]] = inbound.get(ship["planet"], 0) + 1
+    for p in PLANETS:
+        pd = state.planets[p.key]
+        if not pd["unlocked"] or not pd.get("auto", True) or not pd["depot"]:
+            continue
+        if pd.get("gate") and pd["gate"].get("level", 0) > 0:
+            continue  # the gate handles it
+        w = depot_weight(pd["depot"]) - inbound.get(p.key, 0) * cap
+        if w < cap * 0.25:
+            continue
+        if state.credits < fuel_cost(state, p.key):
+            continue
+        score = depot_value(pd["depot"]) / (1 + inbound.get(p.key, 0))
+        if score > best_score:
+            best, best_score = p.key, score
+    return best
+
+
+def _ship_arrive(state, st, ship):
+    p = PLANET_BY_KEY[ship["planet"]]
+    cargo = ship["cargo"]
+    units = int(sum(cargo.values()))
+    lost = 0
+    notes = []
+    loss = 0.0 if st.has("ks:dropship") else st.reentry
+    if not state.fleet.get("turrets") and p.tier >= 2 and state.rng.random() < 0.12:
+        loss += 0.2
+        notes.append("debris strike")
+    if loss > 0:
+        for key in list(cargo):
+            n = cargo[key]
+            gone = min(n, int(n * loss + state.rng.random()))
+            cargo[key] = n - gone
+            lost += gone
+        if lost and "debris strike" not in notes:
+            notes.append("re-entry burn")
+    for key, n in cargo.items():
+        _add(state.vault, key, n)
+    state.totals["shipped"] += units - lost
+    ship.update(state="idle", planet=None, t=0.0, total=0.0, cargo={})
+    if units:
+        extra = f"  [-{lost} {', '.join(notes)}]" if lost else ""
+        state.notify(f"{ship['name']} landed: {units - lost} units from {p.name}{extra}",
+                     C.AMBER if lost else C.CRT, "unload")
+    else:
+        state.notify(f"{ship['name']} returned empty from {p.name}", C.GREY)
+
+
+def buy_ship(state):
+    n = len(state.fleet["ships"])
+    if n >= U.MAX_SHIPS:
+        return False, "Hangar full"
+    cost = (U.ship_cost(n), {})
+    if not state.pay(cost):
+        return False, "Insufficient credits"
+    state.fleet["ships"].append(_new_ship(n))
+    return True, f"Purchased freighter {state.fleet['ships'][-1]['name']}"
+
+
+# ======================================================================================
+# mass drivers (Phase 2) & Aether gates (Phase 3)
+# ======================================================================================
+def build_driver(state, planet_key):
+    pd = state.planets[planet_key]
+    if not state.has("lic:mass_driver"):
+        return False, "Requires Kinetic Rail Engineering (Constellation)"
+    if not mass_driver_allowed(planet_key):
+        return False, "Gravity too strong for a kinetic rail"
+    if pd["driver"]:
+        return False, "Already built"
+    if not state.pay(U.MASS_DRIVER_COST):
+        return False, "Insufficient credits / ingots"
+    pd["driver"] = True
+    pd["driver_budget"] = 0.0
+    return True, f"Kinetic Mass Driver online at {PLANET_BY_KEY[planet_key].name}"
+
+
+def build_gate(state, planet_key):
+    pd = state.planets[planet_key]
+    if not state.has("lic:gate"):
+        return False, "Requires Aether Gate Construction (Constellation)"
+    if pd.get("gate"):
+        return False, "Already built"
+    if not state.pay(U.GATE_COST):
+        return False, "Insufficient credits / ingots"
+    pd["gate"] = {"level": 1, "stability": 100.0, "offline": 0.0, "budget": 0.0}
+    return True, f"Aether Gate bridged: {PLANET_BY_KEY[planet_key].name} <-> Earth Central"
+
+
+def driver_miss_chance(state):
+    return max(0.0, 0.12 * (1 - state.stats()["driver_accuracy"]))
+
+
+def gate_equilibrium(state, level):
+    st = state.stats()
+    return 100 - U.GATE_STRAIN[level] * max(0.1, 1 - st["gate_stability"])
+
+
+def gate_decay(state, stability):
+    if stability >= 60:
+        return 0.0
+    st = state.stats()
+    return (0.10 + 0.40 * (60 - stability) / 60) * max(0.0, 1 + st["gate_entropy"])
+
+
+def _tick_drivers(state, st, dt):
+    miss = driver_miss_chance(state)
+    for key, pd in state.planets.items():
+        if not pd.get("driver"):
+            continue
+        if pd.get("gate") and pd["gate"].get("level", 0) > 0 and pd["gate"].get("offline", 0) <= 0:
+            continue
+        depot = pd["depot"]
+        pd["driver_budget"] = min(12.0, pd.get("driver_budget", 0.0) + U.DRIVER_RATE * dt)
+        while depot:
+            k = _best_unit(depot)
+            if k is None:
+                break
+            w = max(0.5, ORE_BY_KEY[k].weight)
+            if pd["driver_budget"] < w:
+                break
+            pd["driver_budget"] -= w
+            _take(depot, k, 1)
+            if state.rng.random() < miss:
+                state.totals["driver_misses"] += 1
+            else:
+                _add(state.vault, k, 1)
+                state.totals["shipped"] += 1
+
+
+def _tick_gates(state, st, dt):
+    for key, pd in state.planets.items():
+        gate = pd.get("gate")
+        if not gate:
+            continue
+        lvl = int(gate.get("level", 0))
+        eq = gate_equilibrium(state, lvl)
+        if gate.get("offline", 0) > 0:
+            gate["offline"] -= dt
+            gate["stability"] += (100 - gate["stability"]) * min(1.0, 0.2 * dt)
+            continue
+        gate["stability"] += (eq - gate["stability"]) * min(1.0, 0.12 * dt)
+        if lvl <= 0:
+            continue
+        depot = pd["depot"]
+        rate = U.GATE_LEVELS[lvl] * (1 + st["gate_throughput"])
+        gate["budget"] = min(rate * 2 + 2, gate.get("budget", 0.0) + rate * dt)
+        decay = gate_decay(state, gate["stability"])
+        while depot:
+            k = _best_unit(depot)
+            w = max(0.5, ORE_BY_KEY[k].weight)
+            if gate["budget"] < w:
+                break
+            gate["budget"] -= w
+            _take(depot, k, 1)
+            if state.rng.random() < decay:
+                state.totals["quantum_decay"] += 1
+                continue
+            refined = ORE_BY_KEY[k].ingot and (
+                st.has("ks:fusiontransit") or (st.has("alchemical_teleport") and state.rng.random() < 0.15))
+            _add(state.ingots if refined else state.vault, k, 1)
+            state.totals["shipped"] += 1
+        if gate["stability"] < 15 and state.rng.random() < 0.06 * dt:
+            gate["offline"] = 30.0
+            for k in list(depot):
+                _take(depot, k, int(depot[k] * 0.3))
+            assigned = state.drones["assigned"]
+            if assigned.get(key, 0) > 0:
+                assigned[key] -= 1
+                state.drones["owned"] = max(0, state.drones["owned"] - 1)
+            state.notify(f"RESONANCE SHOCKWAVE at {PLANET_BY_KEY[key].name} gate! Infrastructure damaged.",
+                         C.RED, "explode")
+
+
+def set_gate_level(state, planet_key, level):
+    gate = state.planets[planet_key].get("gate")
+    if gate:
+        gate["level"] = max(0, min(len(U.GATE_LEVELS) - 1, level))
+
+
+# ======================================================================================
+# drones
+# ======================================================================================
+def drone_rate(state, planet_key):
+    st = state.stats()
+    rate = 0.05 * (1 + st["drone_yield"] + st["drone_speed"])
+    if st.has("ks:hivemind"):
+        rate *= 1 + st["drill_speed"] + st["rare_yield"]
+    if st.has("auto_smelt_drones"):
+        rate *= 1.2
+    if PLANET_BY_KEY[planet_key].tier >= 3 and not st.has("hardened_swarm"):
+        rate *= 0.7
+    return rate
+
+
+def _tick_drones(state, st, dt):
+    budgets = state.drones.setdefault("budget", {})
+    for key, n in state.drones["assigned"].items():
+        if n <= 0 or key not in PLANET_BY_KEY:
+            continue
+        budgets[key] = budgets.get(key, 0.0) + n * drone_rate(state, key) * dt
+        p = PLANET_BY_KEY[key]
+        while budgets[key] >= 1.0:
+            budgets[key] -= 1.0
+            total = sum(entry[3] / (ORE_BY_KEY[entry[0]].tier ** 0.6) for entry in p.ores)
+            r = state.rng.random() * total
+            pick = p.ores[0][0]
+            for entry in p.ores:
+                r -= entry[3] / (ORE_BY_KEY[entry[0]].tier ** 0.6)
+                if r <= 0:
+                    pick = entry[0]
+                    break
+            _add(state.planets[key]["depot"], pick, 1)
+            state.totals["drone_units"] += 1
+
+
+def max_drones(state):
+    return state.stats().drone_cap
+
+
+def buy_drone(state):
+    if not state.has("lic:drones"):
+        return False, "Requires Drone Bay License (Constellation)"
+    if state.drones["owned"] >= max_drones(state):
+        return False, "Drone cap reached - unlock Swarm nodes"
+    cost = (U.drone_cost(state.drones["owned"]), {"silicon": 2})
+    if not state.pay(cost):
+        return False, "Insufficient credits / Silicon Wafers"
+    state.drones["owned"] += 1
+    return True, "Mining drone commissioned"
+
+
+def assign_drone(state, planet_key, delta):
+    assigned = state.drones["assigned"]
+    used = sum(assigned.values())
+    cur = assigned.get(planet_key, 0)
+    if delta > 0:
+        if used >= state.drones["owned"]:
+            return False
+        if not state.planets[planet_key]["visited"]:
+            return False
+        assigned[planet_key] = cur + 1
+    elif cur > 0:
+        assigned[planet_key] = cur - 1
+    return True
+
+
+# ======================================================================================
+# refinery
+# ======================================================================================
+def refine_time(state, key):
+    st = state.stats()
+    return 0.8 * (0.6 + 0.4 * ORE_BY_KEY[key].tier) / (1 + st["refine_speed"])
+
+
+def queue_refine(state, key, n):
+    o = ORE_BY_KEY.get(key)
+    if not o or not o.ingot:
+        return 0
+    n = min(int(n), state.vault.get(key, 0))
+    if n <= 0:
+        return 0
+    st = state.stats()
+    if st.has("ks:coldsmelt") and key != "cryo":
+        need = max(1, n // 10)
+        if state.vault.get("cryo", 0) >= need:
+            _take(state.vault, "cryo", need)
+            _take(state.vault, key, n)
+            _add(state.ingots, key, n * 2)
+            state.totals["refined"] += n
+            state.notify(f"Cold-Smelted {n} {o.name} -> {n * 2} {o.ingot}", C.TEAL, "coin")
+            return n
+    _take(state.vault, key, n)
+    for entry in state.refinery["queue"]:
+        if entry["ore"] == key:
+            entry["n"] += n
+            break
+    else:
+        state.refinery["queue"].append({"ore": key, "n": n, "p": 0.0})
+    return n
+
+
+def _tick_refinery(state, st, dt):
+    queue = state.refinery["queue"]
+    lines = st.refine_lines
+    for entry in queue[:lines]:
+        entry["p"] += dt / refine_time(state, entry["ore"])
+        while entry["p"] >= 1.0 and entry["n"] > 0:
+            entry["p"] -= 1.0
+            entry["n"] -= 1
+            bonus = 1 if state.rng.random() < st["refine_yield"] else 0
+            _add(state.ingots, entry["ore"], 1 + bonus)
+            state.totals["refined"] += 1
+    done = [e for e in queue if e["n"] <= 0]
+    if done:
+        state.refinery["queue"] = [e for e in queue if e["n"] > 0]
+        for e in done:
+            state.notify(f"Refinery: {ORE_BY_KEY[e['ore']].ingot} batch complete", C.TEAL)
+
+
+def cancel_refine(state, index):
+    queue = state.refinery["queue"]
+    if 0 <= index < len(queue):
+        e = queue.pop(index)
+        _add(state.vault, e["ore"], e["n"])
+
+
+# ======================================================================================
+# market
+# ======================================================================================
+def price(state, key, refined=False):
+    o = ORE_BY_KEY[key]
+    st = state.stats()
+    base = o.value * (1 + 0.1 * (state.cycle - 1))
+    if refined:
+        base *= INGOT_MULT * (1 + st["ingot_value"])
+    phase = ORE_INDEX[key] * 1.7 + (0.9 if refined else 0.0)
+    fluct = 1 + 0.12 * math.sin(state.sim_time / 70.0 + phase)
+    sat = state.market["sat"].get(key + (":i" if refined else ""), 1.0)
+    return base * (1 + st["market_price"]) * fluct * sat
+
+
+def sell(state, key, n, refined=False):
+    store = state.ingots if refined else state.vault
+    n = min(int(n), store.get(key, 0))
+    if n <= 0:
+        return 0
+    total = 0.0
+    skey = key + (":i" if refined else "")
+    sat = state.market["sat"]
+    for _ in range(n):
+        total += price(state, key, refined)
+        sat[skey] = max(0.45, sat.get(skey, 1.0) - 0.004)
+    _take(store, key, n)
+    state.add_credits(total)
+    state.totals["sold_units"] += n
+    return total
+
+
+def _tick_market(state, dt):
+    sat = state.market["sat"]
+    for k in list(sat):
+        sat[k] = min(1.0, sat[k] + 0.006 * dt)
+        if sat[k] >= 1.0:
+            del sat[k]
+
+
+# ======================================================================================
+# keystone vault actions
+# ======================================================================================
+def alchemy(state):
+    if not state.has("ks:alchemy"):
+        return False, "Requires Subatomic Alchemy keystone"
+    if state.vault.get("iron", 0) < 150 or state.vault.get("silicon", 0) < 150:
+        return False, "Need 150 raw Ferrite + 150 raw Silicon"
+    _take(state.vault, "iron", 150)
+    _take(state.vault, "silicon", 150)
+    _add(state.vault, "chrono", 1)
+    return True, "Subatomic Alchemy: 1 Chrono-Ferrite synthesised"
+
+
+def singularity_furnace(state):
+    if not state.has("ks:singularity"):
+        return False, "Requires Singularity Furnace keystone"
+    low = [k for k, n in state.vault.items() if ORE_BY_KEY[k].tier <= 2 and k != "datacore"]
+    total = sum(state.vault[k] for k in low)
+    if total < 100:
+        return False, "Need 100 raw Tier 1-2 materials"
+    need = 100
+    for k in sorted(low, key=lambda k: ORE_BY_KEY[k].value):
+        need -= _take(state.vault, k, need)
+        if need <= 0:
+            break
+    choices = ["biomerc", "chrono", "cryo", "darkmatter", "neutronium"]
+    weights = [30, 25, 25, 15, 5]
+    r = state.rng.random() * sum(weights)
+    pick = choices[-1]
+    for c, w in zip(choices, weights):
+        r -= w
+        if r <= 0:
+            pick = c
+            break
+    _add(state.ingots, pick, 1)
+    return True, f"Singularity Furnace forged 1 {ORE_BY_KEY[pick].ingot}"
+
+
+# ======================================================================================
+# contracts
+# ======================================================================================
+def _available_ores(state):
+    out = {}
+    for p in state.unlocked_planets():
+        for entry in p.ores:
+            k = entry[0]
+            out[k] = min(out.get(k, 99), p.tier)
+    return out
+
+
+def _weighted(rng, items):
+    total = sum(w for _, w in items)
+    r = rng.random() * total
+    for item, w in items:
+        r -= w
+        if r <= 0:
+            return item
+    return items[-1][0]
+
+
+def gen_contract(state, kind=None, black=False):
+    rng = state.rng
+    ores_avail = _available_ores(state)
+    planets = state.unlocked_planets()
+    scale = 1 + 0.15 * (state.cycle - 1)
+    cid = state.contracts["next_id"]
+    state.contracts["next_id"] += 1
+    if kind is None:
+        options = [("delivery", 40), ("refined", 20), ("harvest", 18), ("calibrate", 11), ("salvage", 11)]
+        if not any(p.ruins >= 0.15 for p in planets):
+            options = [o for o in options if o[0] != "salvage"]
+        kind = _weighted(rng, options)
+    c = {"id": cid, "kind": kind, "progress": 0, "tier": 1, "planet": None, "ore": None, "qty": 1,
+         "condition": None, "reward_cr": 0, "reward_insight": 1, "relic": False, "expires": None,
+         "deadline": None, "black": black, "breached": False}
+    if kind in ("delivery", "refined"):
+        ore_key = _weighted(rng, [(k, 1 + ORE_BY_KEY[k].tier * 1.5) for k in ores_avail])
+        o = ORE_BY_KEY[ore_key]
+        lo, hi = DELIVERY_QTY[o.tier]
+        qty = int(rng.uniform(lo, hi + 1) * scale)
+        if kind == "refined":
+            qty = max(1, int(qty * 0.6))
+            reward = qty * o.value * INGOT_MULT * rng.uniform(1.4, 1.9) + 160 * o.tier
+            c["reward_insight"] = 2 + o.tier // 2
+            c["faction"] = "consortium" if rng.random() < 0.6 else "helion"
+        else:
+            reward = qty * o.value * rng.uniform(1.7, 2.3) + 120 * o.tier
+            c["reward_insight"] = 1 + (o.tier + 1) // 2
+            c["faction"] = "helion" if rng.random() < 0.5 else "consortium"
+        c.update(ore=ore_key, qty=qty, tier=o.tier, reward_cr=int(reward))
+        if black:
+            c["qty"] = max(1, int(qty * 1.5))
+            c["reward_cr"] = int(reward * 2.2)
+            c["reward_insight"] += 3
+            c["relic"] = True
+            c["faction"] = "ferrosynd"
+            c["deadline"] = rng.uniform(420, 600)
+    elif kind == "harvest":
+        p = rng.choice(planets)
+        ore_key = _weighted(rng, [(e[0], e[3]) for e in p.ores])
+        o = ORE_BY_KEY[ore_key]
+        lo, hi = HARVEST_QTY[o.tier]
+        qty = int(rng.uniform(lo, hi + 1) * scale)
+        cond = rng.choice(["heat80", "hull50"])
+        c.update(ore=ore_key, qty=qty, tier=max(o.tier, p.tier), planet=p.key, condition=cond,
+                 reward_cr=int(qty * o.value * 1.5 + 220 * p.tier), reward_insight=2 + p.tier,
+                 faction="academy" if rng.random() < 0.5 else "consortium")
+    elif kind == "calibrate":
+        p = rng.choice(planets)
+        c.update(planet=p.key, tier=p.tier, qty=1, reward_cr=int(260 * p.tier + 150),
+                 reward_insight=3 + p.tier, faction="signal", relay_no=rng.randint(2, 97),
+                 depth_frac=round(rng.uniform(0.18, 0.7), 3), x_frac=round(rng.uniform(0.15, 0.85), 3))
+    elif kind == "salvage":
+        cands = [p for p in planets if p.ruins >= 0.15] or planets
+        p = rng.choice(cands)
+        qty = rng.randint(2, 4)
+        c.update(planet=p.key, ore="datacore", tier=p.tier, qty=qty, reward_cr=int(150 * qty * p.tier),
+                 reward_insight=2 + qty, faction="academy")
+    c["expires"] = rng.uniform(260, 420) if not black else rng.uniform(200, 300)
+    return c
+
+
+def contract_title(c) -> str:
+    kind = c["kind"]
+    if kind == "delivery":
+        return f"Deliver {c['qty']} {ORE_BY_KEY[c['ore']].name}"
+    if kind == "refined":
+        return f"Deliver {c['qty']} {ORE_BY_KEY[c['ore']].ingot}"
+    if kind == "harvest":
+        cond = "heat exceeding 80%" if c["condition"] == "heat80" else "hull dropping below 50%"
+        return f"Harvest {c['qty']} {ORE_BY_KEY[c['ore']].name} on {PLANET_BY_KEY[c['planet']].name} " \
+               f"without {cond}"
+    if kind == "calibrate":
+        return f"Calibrate Sub-Surface Relay #{c.get('relay_no', 4)} on {PLANET_BY_KEY[c['planet']].name}"
+    if kind == "salvage":
+        return f"Recover {c['qty']} Ancient Data Cores from {PLANET_BY_KEY[c['planet']].name} ruins"
+    return "Unknown contract"
+
+
+def contract_brief(c) -> str:
+    kind = c["kind"]
+    if kind in ("delivery", "refined"):
+        where = "Earth Vault (raw ore)" if kind == "delivery" else "Earth Vault (refined ingots)"
+        return f"Ship the goods home and press DELIVER. Source: {where}."
+    if kind == "harvest":
+        return "Mine the ore yourself. Breaking the condition resets progress."
+    if kind == "calibrate":
+        depth = int(c["depth_frac"] * PLANET_BY_KEY[c["planet"]].depth) * C.METERS_PER_TILE
+        return f"A dormant relay pings from ~{depth} m down. Reach it and hold [C]. The signal hums your name."
+    if kind == "salvage":
+        return "Drill megastructure ruins (teal circuitry) for data cores."
+    return ""
+
+
+def fill_board(state):
+    st = state.stats()
+    avail = state.contracts["available"]
+    target = BOARD_SIZE + (1 if st.has("ks:shadowbroker") else 0)
+    while len(avail) < target:
+        black = st.has("ks:shadowbroker") and not any(c.get("black") for c in avail) \
+            and _available_ores_has_tier(state, 2)
+        avail.append(gen_contract(state, "delivery" if black else None, black=black))
+
+
+def _available_ores_has_tier(state, tier):
+    return any(t >= 1 for t in _available_ores(state).values())
+
+
+def refresh_board(state, cost=100):
+    if state.credits < cost:
+        return False
+    state.credits -= cost
+    state.contracts["available"] = []
+    fill_board(state)
+    return True
+
+
+def accept_contract(state, cid):
+    avail = state.contracts["available"]
+    active = state.contracts["active"]
+    if len(active) >= state.stats().contract_slots:
+        return False, "No free contract slots"
+    for c in avail:
+        if c["id"] == cid:
+            avail.remove(c)
+            c["expires"] = None
+            active.append(c)
+            fill_board(state)
+            return True, f"Contract accepted: {contract_title(c)}"
+    return False, "Contract no longer available"
+
+
+def abandon_contract(state, cid):
+    active = state.contracts["active"]
+    for c in active:
+        if c["id"] == cid:
+            active.remove(c)
+            return True
+    return False
+
+
+def can_deliver(state, c) -> bool:
+    if c["kind"] == "delivery":
+        return state.vault.get(c["ore"], 0) >= c["qty"]
+    if c["kind"] == "refined":
+        return state.ingots.get(c["ore"], 0) >= c["qty"]
+    return False
+
+
+def deliver_contract(state, cid):
+    for c in state.contracts["active"]:
+        if c["id"] == cid and can_deliver(state, c):
+            store = state.vault if c["kind"] == "delivery" else state.ingots
+            _take(store, c["ore"], c["qty"])
+            complete_contract(state, c)
+            return True
+    return False
+
+
+def complete_contract(state, c):
+    st = state.stats()
+    if c in state.contracts["active"]:
+        state.contracts["active"].remove(c)
+    reward = int(c["reward_cr"] * (1 + st["contract_payout"]))
+    state.add_credits(reward)
+    state.totals["contracts"] += 1
+    state.notify(f"CONTRACT COMPLETE: +{reward:,} cr  // {contract_title(c)}", C.GOLD, "coin")
+    state.gain_insight(c["reward_insight"], "contract")
+    if c.get("relic"):
+        missing = [r for r in U.RELICS if r not in state.relics]
+        if missing:
+            r = state.rng.choice(missing)
+            state.relics.append(r)
+            state.invalidate()
+            state.notify(f"RELIC ACQUIRED: {U.RELICS[r][0]}", C.VIOLET, "keystone")
+        else:
+            state.add_credits(reward)
+    fill_board(state)
+
+
+def record_harvest(state, planet_key, ore_key, n):
+    """Called by the mining scene whenever ore is collected."""
+    for c in list(state.contracts["active"]):
+        if c["kind"] in ("harvest", "salvage") and c["planet"] == planet_key and c["ore"] == ore_key:
+            c["progress"] += n
+            if c["progress"] >= c["qty"]:
+                complete_contract(state, c)
+
+
+def check_conditions(state, planet_key, heat_frac, hull_frac):
+    for c in state.contracts["active"]:
+        if c["kind"] != "harvest" or c["planet"] != planet_key:
+            continue
+        bad = (c["condition"] == "heat80" and heat_frac > 0.8) or (c["condition"] == "hull50" and hull_frac < 0.5)
+        if bad and not c.get("breached"):
+            c["breached"] = True
+            if c["progress"] > 0:
+                state.notify("CONTRACT CONDITION BREACHED - harvest progress reset", C.RED, "alert")
+            c["progress"] = 0
+        elif not bad:
+            c["breached"] = False
+
+
+def complete_calibration(state, cid):
+    for c in state.contracts["active"]:
+        if c["id"] == cid and c["kind"] == "calibrate":
+            complete_contract(state, c)
+            return True
+    return False
+
+
+def _tick_contracts(state, st, dt):
+    ct = state.contracts
+    if not ct["available"]:
+        fill_board(state)
+    for c in list(ct["available"]):
+        if c.get("expires") is not None:
+            c["expires"] -= dt
+            if c["expires"] <= 0:
+                ct["available"].remove(c)
+    for c in list(ct["active"]):
+        if c.get("deadline") is not None:
+            c["deadline"] -= dt
+            if c["deadline"] <= 0:
+                ct["active"].remove(c)
+                state.notify("Black-market contract expired. The broker will remember.", C.RED, "alert")
+    if len(ct["available"]) < BOARD_SIZE:
+        ct["timer"] += dt
+        if ct["timer"] >= 20:
+            ct["timer"] = 0
+            fill_board(state)
+    if st.has("ks:monopoly"):
+        ct["mono"] = ct.get("mono", 0.0) + dt
+        if ct["mono"] >= 3.0:
+            ct["mono"] = 0.0
+            _monopoly(state, st)
+
+
+def _monopoly(state, st):
+    ct = state.contracts
+    for c in list(ct["active"]):
+        if c["kind"] in ("delivery", "refined") and c["tier"] <= 2 and not c.get("black") and can_deliver(state, c):
+            state.notify("Automated Monopoly: drones fulfilled a contract", C.BLUE)
+            deliver_contract(state, c["id"])
+    while len(ct["active"]) < st.contract_slots - 1:
+        pick = next((c for c in ct["available"] if c["kind"] in ("delivery", "refined") and c["tier"] <= 2
+                     and not c.get("black")), None)
+        if not pick:
+            break
+        accept_contract(state, pick["id"])
+
+
+# ======================================================================================
+# workshop purchases
+# ======================================================================================
+def next_rig_cost(state, key):
+    lvl = state.upgrades[key]
+    costs = U.RIG_UPGRADES[key]["costs"]
+    return costs[lvl + 1] if lvl + 1 < len(costs) else None
+
+
+def buy_rig_upgrade(state, key):
+    cost = next_rig_cost(state, key)
+    if cost is None:
+        return False, "Maximum level"
+    if not state.pay(cost):
+        return False, "Insufficient credits / ingots"
+    state.upgrades[key] += 1
+    state.invalidate()
+    lvl = state.upgrades[key]
+    return True, f"Installed {U.RIG_UPGRADES[key]['levels'][lvl]}"
+
+
+def buy_gear(state, key):
+    g = U.GEAR[key]
+    if key in state.gear:
+        return False, "Already installed"
+    if g["license"] and not state.has(g["license"]):
+        return False, "Licence required (Constellation)"
+    if not state.pay(g["cost"]):
+        return False, "Insufficient credits / ingots"
+    state.gear.add(key)
+    state.invalidate()
+    return True, f"Installed {g['name']}"
+
+
+def buy_engine(state):
+    nxt = state.fleet["engine"] + 1
+    if nxt >= len(U.ENGINES):
+        return False, "Maximum drive"
+    eng = U.ENGINES[nxt]
+    if eng["license"] and not state.has(eng["license"]):
+        return False, "Licence required (Constellation)"
+    if not state.pay(eng["cost"]):
+        return False, "Insufficient credits / ingots"
+    state.fleet["engine"] = nxt
+    state.invalidate()
+    return True, f"Fleet refit: {eng['name']} Drives"
+
+
+def buy_bay(state):
+    nxt = state.fleet["bay"] + 1
+    if nxt >= len(U.BAYS):
+        return False, "Maximum bay"
+    if not state.pay(U.BAYS[nxt]["cost"]):
+        return False, "Insufficient credits / ingots"
+    state.fleet["bay"] = nxt
+    state.invalidate()
+    return True, f"Fleet cargo bays expanded to {U.BAYS[nxt]['cap']} t"
+
+
+def buy_shield(state):
+    nxt = state.fleet["shield"] + 1
+    if nxt >= len(U.SHIELDS):
+        return False, "Maximum shielding"
+    if not state.pay(U.SHIELDS[nxt]["cost"]):
+        return False, "Insufficient credits / ingots"
+    state.fleet["shield"] = nxt
+    state.invalidate()
+    return True, f"Fleet heat shields: {U.SHIELDS[nxt]['name']}"
+
+
+def buy_fleet_gear(state, key):
+    g = U.FLEET_GEAR[key]
+    if state.fleet.get(key):
+        return False, "Already installed"
+    if not state.has(g["license"]):
+        return False, "Licence required (Constellation)"
+    if not state.pay(g["cost"]):
+        return False, "Insufficient credits / ingots"
+    state.fleet[key] = True
+    return True, f"Fleet upgrade: {g['name']}"
+
+
+# ======================================================================================
+# planets, megaprojects, rebirth
+# ======================================================================================
+def unlock_planet(state, key):
+    p = PLANET_BY_KEY[key]
+    pd = state.planets[key]
+    if pd["unlocked"]:
+        return False, "Already licensed"
+    if state.recovery < p.recovery_req:
+        return False, f"Requires {p.recovery_req:.0f}% Earth recovery"
+    if state.credits < p.license:
+        return False, "Insufficient credits"
+    state.credits -= p.license
+    pd["unlocked"] = True
+    fill_board(state)
+    return True, f"Extraction licence granted: {p.name}"
+
+
+def supply_project(state, key):
+    mp = next(m for m in U.MEGAPROJECTS if m["key"] == key)
+    if key in state.completed_projects:
+        return False
+    supplied = state.megaprojects.setdefault(key, {})
+    moved = 0
+    scale = project_scale(state)
+    for ore_key, need in mp["needs"].items():
+        need = int(need * scale)
+        give = min(need - supplied.get(ore_key, 0), state.ingots.get(ore_key, 0))
+        if give > 0:
+            _take(state.ingots, ore_key, give)
+            supplied[ore_key] = supplied.get(ore_key, 0) + give
+            moved += give
+    if all(supplied.get(k, 0) >= int(n * scale) for k, n in mp["needs"].items()):
+        state.completed_projects.append(key)
+        reward = int(mp["credits"] * scale)
+        state.add_credits(reward)
+        state.gain_insight(5, "megaproject")
+        state.notify(f"MEGAPROJECT COMPLETE: {mp['name']}  +{reward:,} cr  // Earth recovery "
+                     f"{state.recovery:.0f}%", C.GOLD, "keystone")
+    return moved > 0
+
+
+def project_scale(state):
+    return 1 + 0.3 * (state.cycle - 1)
+
+
+def rebirth_cores(state) -> int:
+    return int(4 + math.sqrt(max(0.0, state.totals.get("cycle_credits", 0)) / 2000) + 2 * (state.cycle - 1))
+
+
+def rebirth(state):
+    if state.recovery < 100:
+        return None
+    cores = rebirth_cores(state)
+    fresh = new_game(state)
+    fresh.cores += cores
+    fresh.totals["rebirths"] = fresh.totals.get("rebirths", 0) + 1
+    fresh.notify(f"EARTH REBIRTH // Cycle {fresh.cycle} begins. +{cores} Dark Matter Cores", C.VIOLET, "keystone")
+    fill_board(fresh)
+    return fresh

@@ -1,0 +1,74 @@
+"""Per-OS locations for save data and settings (Windows, Linux, macOS)."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+_APP_DIR_WINDOWS = "DeepCycleContractor79"
+_APP_DIR_UNIX = "deep-cycle-contractor-79"
+
+
+def data_dir() -> Path:
+    override = os.environ.get("DEEPCYCLE_DATA_DIR")
+    if override:
+        path = Path(override)
+    elif sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        path = Path(base) / _APP_DIR_WINDOWS
+    elif sys.platform == "darwin":
+        path = Path.home() / "Library" / "Application Support" / _APP_DIR_WINDOWS
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        path = Path(base) / _APP_DIR_UNIX
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save_path() -> Path:
+    return data_dir() / "save.json"
+
+
+def settings_path() -> Path:
+    return data_dir() / "settings.json"
+
+
+def write_json_atomic(path: Path, payload) -> None:
+    """Write JSON via a temp file + os.replace so a crash never corrupts the save."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=1)
+    os.replace(tmp, path)
+
+
+def read_json(path: Path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+DEFAULT_SETTINGS = {
+    "master_volume": 0.7,
+    "sfx_volume": 0.8,
+    "fullscreen": False,
+    "screen_shake": True,
+    "crt_effect": True,
+}
+
+
+def load_settings() -> dict:
+    data = read_json(settings_path()) or {}
+    merged = dict(DEFAULT_SETTINGS)
+    for key, value in data.items():
+        if key in merged and isinstance(value, type(merged[key])):
+            merged[key] = value
+    return merged
+
+
+def save_settings(settings: dict) -> None:
+    try:
+        write_json_atomic(settings_path(), settings)
+    except OSError:
+        pass
