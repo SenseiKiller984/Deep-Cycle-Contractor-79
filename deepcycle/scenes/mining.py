@@ -600,8 +600,6 @@ class MiningScene(Scene):
         wfrac = max(0.0, weight / max(1.0, st.weight_limit))
         over = weight > st.weight_limit
         grav = GRAVITY * self.planet.gravity
-        if self.storm_active > 0 and self.storm_kind == "time_storm" and st.has("gear:anchor"):
-            pass
 
         # -- horizontal ---------------------------------------------------------------
         maxv = 210.0
@@ -693,7 +691,8 @@ class MiningScene(Scene):
                 rig.drill_target = None
                 if tile in (BEDROCK, PAD, RELAY) and self.rng.random() < 0.08:
                     self.particles.burst(tx * T + 16, ty * T + 16, (255, 230, 150), 3, 120, 0.3, 2, 0, glow=True)
-                    self.floaters.add(rig.x, rig.y - 28, "UNDRILLABLE", C.GREY, 0.8)
+                    msg = "LANDING PAD - DRIVE OFF IT TO DIG" if tile == PAD else "UNDRILLABLE"
+                    self.floaters.add(rig.x, rig.y - 28, msg, C.AMBER if tile == PAD else C.GREY, 1.2)
             else:
                 rig.drilling = True
                 rig.drill_dir = want
