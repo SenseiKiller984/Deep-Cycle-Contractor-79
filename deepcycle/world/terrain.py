@@ -10,6 +10,7 @@ ORE0 = 16  # ORE0 + ore index
 
 SKY_ROWS = 12
 PAD_HALF = 3
+ORE_DENSITY = 1.6   # global vein multiplier
 
 NON_SOLID = {AIR, LAVA}
 UNDRILLABLE = {BEDROCK, PAD, RELAY, AIR, LAVA}
@@ -145,7 +146,7 @@ def generate(planet, seed, richness=1.0, relays=()):
 
     # ore veins
     for key, dmin, dmax, density, (smin, smax) in planet.ores:
-        count = int(density * area / 1000 * richness + rng.random())
+        count = int(ORE_DENSITY * density * area / 1000 * richness + rng.random())
         ore_tile = ORE0 + ORE_INDEX[key]
         for _ in range(count):
             y0 = SKY_ROWS + 3 + int(rng.uniform(dmin, dmax) * (planet.depth - 6))

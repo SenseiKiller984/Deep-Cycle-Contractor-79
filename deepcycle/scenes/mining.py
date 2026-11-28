@@ -328,7 +328,7 @@ class MiningScene(Scene):
         self.state.totals["deaths"] += 1
 
     def respawn(self):
-        fee = int(min(self.state.credits, 100 + self.state.credits * 0.08))
+        fee = int(min(self.state.credits, 150 * self.planet.tier + 0.05 * min(self.state.credits, 20000)))
         self.state.credits -= fee
         self.spawn_rig(full=True)
         self.was_on_pad = True
@@ -619,6 +619,12 @@ class MiningScene(Scene):
             rig.facing = ax
         if anchored:
             rig.vx = 0.0
+        elif not ax and not rig.on_ground:
+            # corner correction: with no steering input, glide toward the centre of the
+            # current column so the rig slips into 1-tile shafts going up or down
+            col_center = int(rig.x // T) * T + T / 2
+            rig.vx *= math.exp(-6 * dt)
+            rig.nudge_x(tr, col_center, 170, dt)
         elif ax:
             rig.vx += ax * (1600 if rig.on_ground else 900) * dt
             rig.vx = max(-maxv, min(maxv, rig.vx))

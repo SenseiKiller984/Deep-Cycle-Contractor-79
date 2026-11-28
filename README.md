@@ -1,0 +1,141 @@
+# Deep-Cycle: Contractor 79
+### Aether & Alloy — Trans-Earth Extraction
+
+You are Contractor 79: a debt-laden, solitary industrial miner on a resource-starved future Earth.
+Drive a heavy mining rig through the strata of seven worlds, harvest exotic ores that fight back,
+haul them home by freighter, kinetic mass driver and finally Aether Gate, fulfil contracts for
+unseen factions, and grow a **1,289-node skill constellation** until Earth is rebuilt — then trigger
+an **Earth Rebirth** and do it all again, stronger.
+
+Runs on **Windows and Linux** (Python 3.10+ with [pygame-ce](https://pyga.me/)). All art and sound
+are generated procedurally at runtime, so there are no asset files.
+
+---
+
+## Quick start
+
+### Windows
+1. Install Python 3.10 or newer from [python.org](https://www.python.org/downloads/) and tick
+   **"Add python.exe to PATH"** during setup.
+2. Double-click **`run.bat`**. The first launch creates a private `.venv` and installs pygame-ce.
+
+### Linux
+```bash
+./run.sh
+```
+The first launch creates `.venv` and installs pygame-ce. (Debian/Ubuntu may need
+`sudo apt install python3-venv` first.)
+
+### Manual (any OS)
+```bash
+python -m pip install -r requirements.txt
+python main.py
+```
+Options: `--windowed`, `--fullscreen`, `--data-dir DIR`. Press **F11** to toggle fullscreen in-game.
+The window is resizable and scales cleanly.
+
+### Standalone executable
+```bash
+python scripts/build.py        # or scripts\build_windows.bat / scripts/build_linux.sh
+```
+This produces `dist/DeepCycle-Contractor79.exe` (Windows) or `dist/DeepCycle-Contractor79` (Linux).
+Build on the OS you are shipping for — PyInstaller does not cross-compile. The GitHub Actions workflow
+builds and smoke-tests both on every push and attaches them as downloadable artifacts.
+
+Saves live in `%APPDATA%\DeepCycleContractor79\` on Windows and
+`~/.local/share/deep-cycle-contractor-79/` on Linux. The game autosaves every minute and on every
+uplink, deploy, and quit.
+
+---
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| **A / D** or **← / →** | Drive. Push into a wall while grounded to drill sideways |
+| **S** or **↓** | Drill down |
+| **W / ↑ / Space** | Thrusters (costs energy, adds heat) |
+| **Q** | Pulsed laser cooling burst — vent heat before it detonates |
+| **E** | Deploy / release anchor (resists graviton collapses) |
+| **F** | Sonar scan (needs the Deep Scanner) |
+| **J** | Jettison the heaviest cargo stack |
+| **C** (hold) | Calibrate a sub-surface relay |
+| **Tab** | Active contracts · **H** field manual · **Esc** pause / emergency recall |
+| **Enter** (on the gold pad) | Uplink to the Earth Command terminal |
+| Terminal | **1–7** tabs · **C** constellation · **Esc** return to the rig |
+| Constellation | Click to allocate · right-click to refund · drag / WASD to pan · wheel to zoom · **/** to search |
+
+---
+
+## The loop
+
+1. **Mine and scavenge.** Dig through soil, rock and deep strata; crack megastructure ruins for scrap
+   and Ancient Data Cores (decoded into Insight).
+2. **Return to the pad.** Landing unloads your cargo into the planetary depot and repairs and recharges
+   the rig for credits.
+3. **Haul it home.** From the terminal, dispatch freighters, or later let kinetic mass drivers and
+   Aether Gates move the depot to Earth's vault.
+4. **Refine, sell, deliver.** Smelt raw ore into ingots, play the drifting market, and fulfil contracts.
+5. **Grow.** Spend credits and ingots in the Workshop, and Insight on the Constellation.
+6. **Rebuild Earth.** Supply five megaprojects to reach 100% recovery, then trigger an **Earth Rebirth**
+   for Dark Matter Cores and the Meta-Constellation.
+
+### Exotic ores (they fight back)
+| Ore | Tier | Mechanic |
+| --- | --- | --- |
+| Pyro-Silicate | 1 | **Thermal instability** — drilling spikes rig heat; over the limit you detonate. Pulse-cool with **Q**. |
+| Lunar Titanium-V | 1 | **Hardness** — standard bits ricochet; needs a Percussion Drill Head. |
+| Graviton-Quartz | 2 | **Negative mass** — collapses loose rock onto an unanchored rig; lightens your cargo. |
+| Bio-Mercurite | 3 | **Sentient flow** — flees your drill and creeps toward your reactor. Corner it, or buy Magnetic Containment. |
+| Chrono-Ferrite | 3 | **Temporal shift** — phases out every 4 s, resetting progress. The Phase-Anchor Drill freezes it. |
+| Cryo-Aetherite | 4 | **Freezing aura** — drill speed −80% without a Thermal Pre-Heater; cools the rig. |
+| Exotic Dark Matter | 4 | **Void drain** — siphons rig energy while drilled. |
+| Neutronium-X | 5 | **Gravitational pull** — 50 t per unit; drags the rig in, and overweight locks your thrusters. |
+
+### Worlds
+Luna → Mars (dust storms, gas pockets) → Ceres Field (micro-meteors, near-zero gravity) →
+Europa (crushing pressure, deep cold) → Io (flowing lava, heat) → Xeno-7 (time-dilation storms,
+ancient ruins) → Magnetar Core (radiation, 1.5 g).
+
+### Logistics evolution
+**Phase 1 — Freighters:** travel timers, fuel, mass-dependent return speed, re-entry burn and debris
+losses; upgrade drives (Chemical → Ion → Fusion → Antimatter), bays, heat shields, autopilot and turrets.
+**Phase 2 — Kinetic mass drivers:** continuous zero-fuel launches from low-gravity worlds, with a miss chance.
+**Phase 3 — Aether Gates:** instant transfer whose throughput level trades against stability. Below
+60%, quantum decay destroys 10–50% of the transfer; below 15%, resonance shockwaves can knock a gate
+offline.
+
+### The Constellation of the Contractor
+There are 1,289 nodes in six branches — Extraction (red), Logistics (gold), Teleportation (purple),
+Metallurgy (teal), Swarms (blue) and Adaptation (green):
+
+- **Minor** circles give small stat increments.
+- **Notables** bundle several stats.
+- **Major** hexagons grant gear and fleet licences.
+- **15 keystone stars** fundamentally change play: Shatterpoint Resonance, Over-Drill Protocol,
+  Mass-Slip Navigation, Shadow Broker, Orbital Drop-Shipping, Tetherless Singularity, Matter Fusion
+  Transit, Subatomic Alchemy, Cold-Smelting Matrix, Singularity Furnace, Hivemind Sub-Core, Automated
+  Monopoly, Hazard Absorption Converter, Kinetic Cargo and Geo-Thermal Battery.
+- **12 mastery bridges** (diamonds) fuse neighbouring branches.
+
+---
+
+## Development
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q                      # unit tests + scripted headless playthrough
+python main.py --smoke-test --screenshots shots/   # drive every scene and save screenshots
+```
+
+```
+deepcycle/
+  app.py            window, main loop, scene stack, toasts, autosave, CLI
+  sim.py            freighters, mass drivers, gates, drones, refinery, market, contracts, rebirth
+  state.py          persistent game state, stat aggregation, save/load
+  skilltree.py      procedural 1,289-node constellation + meta-constellation
+  smoke.py          scripted playthrough used by CI on Windows and Linux
+  data/             ores, planets, workshop catalogue, relics, megaprojects
+  world/            terrain generation, procedural tile art, rig physics, particles
+  scenes/           title, mining, terminal (7 tabs), constellation
+```

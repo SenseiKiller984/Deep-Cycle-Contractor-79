@@ -240,6 +240,7 @@ class App:
         if self.state is None:
             return
         toasts = self.state.toasts
+        margin = getattr(self.scene, "toast_margin", 14)
         y = C.SCREEN_H - 70
         for toast in reversed(toasts):
             if toast.get("sound") and not toast.get("played"):
@@ -248,14 +249,19 @@ class App:
             toast["t"] -= dt
             k = max(0.0, min(1.0, toast["t"] / 0.6))
             text = toast["text"]
-            w = min(620, self.ui.text_width(text, 14) + 24)
-            rect = pygame.Rect(C.SCREEN_W - w - 14, y - 26, w, 26)
+            max_w = 640
+            if self.ui.text_width(text, 14) + 24 > max_w:
+                while text and self.ui.text_width(text + "...", 14) + 24 > max_w:
+                    text = text[:-1]
+                text += "..."
+            w = self.ui.text_width(text, 14) + 24
+            rect = pygame.Rect(C.SCREEN_W - w - margin, y - 26, w, 26)
             box = pygame.Surface(rect.size, pygame.SRCALPHA)
             box.fill((4, 12, 12, int(220 * k)))
             self.screen.blit(box, rect)
             col = tuple(int(c * k) for c in toast["color"])
             pygame.draw.rect(self.screen, col, rect, 1)
-            self.ui.text(self.screen, text if len(text) < 80 else text[:77] + "...", (rect.x + 12, rect.y + 5), 14, col)
+            self.ui.text(self.screen, text, (rect.x + 12, rect.y + 5), 14, col)
             y -= 30
         self.state.toasts = [t for t in toasts if t["t"] > 0]
 

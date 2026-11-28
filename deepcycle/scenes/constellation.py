@@ -37,6 +37,7 @@ class ConstellationScene(Scene):
         self.match_i = 0
         self.flash = {}
         self.view_w = C.SCREEN_W - PANEL_W
+        self.toast_margin = PANEL_W + 14
 
     # -- allocation model -------------------------------------------------------------
     def allocated(self):

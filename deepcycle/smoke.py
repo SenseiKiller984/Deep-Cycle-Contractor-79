@@ -232,7 +232,7 @@ def run_smoke(shot_dir=None) -> int:
             sim.supply_project(s, mp["key"])
         check(s.recovery >= 100, "megaprojects reach 100% recovery")
         app.switch(TerminalScene(app, "EARTH"))
-        yield from wait(3)
+        yield from wait(30)
         shot("50_earth")
         allocated_before = set(s.allocated)
         fresh = sim.rebirth(s)

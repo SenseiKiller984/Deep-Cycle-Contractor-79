@@ -264,7 +264,7 @@ class TerminalScene(Scene):
         ui.text(surf, rtext, (r.x + 12, r.y + 64), 13, C.GOLD)
         timer = c.get("deadline") if active else c.get("expires")
         if timer is not None:
-            ui.text(surf, ("DEADLINE " if active else "expires ") + fmt_time(timer), (r.right - 12, r.y + 64), 12,
+            ui.text(surf, ("DEADLINE " if active else "expires ") + fmt_time(timer), (r.right - 44, r.y + 8), 12,
                     C.RED if timer < 60 else C.GREY, anchor="topright")
         if r.collidepoint(self.app.ui.mouse) and self.app.ui._in_clip(self.app.ui.mouse):
             self.app.ui.tooltip([(sim.contract_title(c), C.WHITE), (sim.contract_brief(c), C.GREY)])
@@ -344,7 +344,7 @@ class TerminalScene(Scene):
                              self.cost_tooltip(U.MASS_DRIVER_COST)):
                     self.result(sim.build_driver(s, p.key))
             # gate
-            gx = r.x + 440
+            gx = r.x + 426
             gate = pd.get("gate")
             if gate:
                 lvl = gate.get("level", 0)
@@ -360,7 +360,7 @@ class TerminalScene(Scene):
                 ui.bar(surf, (gx + 84, r.y + 78, 64, 8), stab / 100, lerp_color(C.RED, C.VIOLET, stab / 100),
                        marker=0.6)
                 decay = sim.gate_decay(s, stab)
-                ui.text(surf, f"{U.GATE_LEVELS[lvl] * (1 + st['gate_throughput']):.0f}t/s  decay {decay * 100:.0f}%",
+                ui.text(surf, f"{U.GATE_LEVELS[lvl] * (1 + st['gate_throughput']):.0f}t/s -{decay * 100:.0f}%",
                         (gx + 84, r.y + 88), 10, C.AMBER if decay else C.GREY)
                 if ui.hover(pygame.Rect(gx, r.y + 54, 150, 50)):
                     ui.tooltip([("Aether Gate", C.VIOLET),
@@ -478,9 +478,9 @@ class TerminalScene(Scene):
                 got = sim.sell(s, k, ing, True)
                 s.notify(f"Sold {ing} {o.ingot} for {fmt_num(got)} cr", C.GOLD)
         ui.pop_clip(surf)
-        ui.text(surf, "Prices drift over time and sag when you flood the market. Refined ingots are worth "
-                      f"{1.9 * (1 + st['ingot_value']):.2f}x and are needed for upgrades and megaprojects.",
-                (left.x + 14, left.bottom - 40), 11, C.CRT_DIM)
+        ui.wrapped(surf, "Prices drift over time and sag when you flood the market. Refined ingots are worth "
+                         f"{1.9 * (1 + st['ingot_value']):.2f}x raw and are needed for upgrades and megaprojects.",
+                   (left.x + 14, left.bottom - 44, left.w - 28, 36), 11, C.CRT_DIM)
         # refinery
         rf = pygame.Rect(MAIN.x + 706, MAIN.y + 14, 336, 360)
         ui.panel(surf, rf, f"REFINERY  ({st.refine_lines} line{'s' if st.refine_lines > 1 else ''})")
