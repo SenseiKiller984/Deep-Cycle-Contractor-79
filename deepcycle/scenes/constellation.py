@@ -5,13 +5,15 @@ import math
 import pygame
 
 from .. import config as C
-from ..skilltree import BRANCHES, RINGS, describe_effects, get_meta, get_tree, node_color, ring_radius
+from ..skilltree import (BRANCHES, EXPANSE_R0, RINGS, describe_effects, get_meta, get_tree, node_color,
+                         ring_radius)
 from ..ui import Starfield, fmt_num, scale_color
 from .base import Scene
 
 PANEL_W = 300
 KIND_LABEL = {"root": "ORIGIN", "gateway": "GATEWAY", "minor": "MINOR NODE", "notable": "NOTABLE",
-              "major": "MAJOR NODE", "keystone": "KEYSTONE PERK", "mastery": "MASTERY BRIDGE"}
+              "major": "MAJOR NODE", "keystone": "KEYSTONE PERK", "mastery": "MASTERY BRIDGE",
+              "unique": "UNIQUE NODE"}
 
 
 def refund_cost(state):
@@ -93,6 +95,8 @@ class ConstellationScene(Scene):
             s.fleet["ships"].append(_new_ship(len(s.fleet["ships"])))
         if node.effects.get("start_credits"):
             s.add_credits(node.effects["start_credits"], earned=False)
+        from ..state import apply_meta_assets
+        apply_meta_assets(s, flags)
 
     def try_refund(self, nid):
         if self.meta:
@@ -207,7 +211,7 @@ class ConstellationScene(Scene):
                 self.cam_y -= speed
             if held(pygame.K_DOWN, pygame.K_s):
                 self.cam_y += speed
-        lim = 1500 if not self.meta else 600
+        lim = 1900 if not self.meta else 800
         self.cam_x = max(-lim, min(lim, self.cam_x))
         self.cam_y = max(-lim, min(lim, self.cam_y))
         for k in list(self.flash):
@@ -233,9 +237,15 @@ class ConstellationScene(Scene):
                 r = int(ring_radius(k) * z)
                 if r > 4:
                     pygame.draw.circle(surf, (14, 18, 30), (int(cx), int(cy)), r, 1)
+            r = int((EXPANSE_R0 - 34) * z)
+            if r > 4:
+                pygame.draw.circle(surf, (40, 30, 60), (int(cx), int(cy)), r, 1)
+                if z > 0.25:
+                    ui.text(surf, "THE OUTER EXPANSE", (cx, cy - r - 14), max(11, int(18 * z)), (110, 90, 150),
+                            anchor="center", bold=True)
             for br in BRANCHES:
                 a = math.radians(br["angle"])
-                lx, ly = self.to_screen(math.cos(a) * 1420, math.sin(a) * 1420)
+                lx, ly = self.to_screen(math.cos(a) * 1730, math.sin(a) * 1730)
                 ui.text(surf, br["short"], (lx, ly), max(12, int(26 * z)), scale_color(br["color"], 0.7),
                         anchor="center", bold=True)
                 if z > 0.4:
@@ -279,7 +289,7 @@ class ConstellationScene(Scene):
             if n.id in self.flash:
                 k = self.flash[n.id]
                 pygame.draw.circle(surf, col, (int(sx), int(sy)), int(r + (1 - k) * 40), 2)
-            if n.kind in ("keystone", "mastery", "root") and z > 0.32 or (n.kind == "major" and z > 0.75):
+            if n.kind in ("keystone", "mastery", "root") and z > 0.32 or (n.kind in ("major", "unique") and z > 0.75):
                 ui.text(surf, n.name, (sx, sy + r + 4), 11 if n.kind != "keystone" else 12,
                         col if (is_alloc or avail) else scale_color(col, 0.55), anchor="midtop", bold=n.kind == "keystone")
         self.hover = best if not self.dragging else None
@@ -290,7 +300,8 @@ class ConstellationScene(Scene):
 
     def node_radius(self, n):
         z = self.zoom
-        base = {"root": 22, "gateway": 10, "minor": 5, "notable": 8, "major": 11, "keystone": 16, "mastery": 12}
+        base = {"root": 22, "gateway": 10, "minor": 5, "notable": 8, "major": 11, "keystone": 16, "mastery": 12,
+                "unique": 11}
         return max(2.0, base.get(n.kind, 6) * (0.55 + 0.45 * z))
 
     def draw_node(self, surf, n, sx, sy, r, col, is_alloc, avail):
@@ -316,6 +327,12 @@ class ConstellationScene(Scene):
             pts = [(sx + math.cos(math.pi / 3 * i) * r, sy + math.sin(math.pi / 3 * i) * r) for i in range(6)]
             pygame.draw.polygon(surf, fill, pts)
             pygame.draw.polygon(surf, edge, pts, 2)
+        elif kind == "unique":
+            pts = [(sx + math.cos(math.pi / 8 + math.pi / 4 * i) * r, sy + math.sin(math.pi / 8 + math.pi / 4 * i) * r)
+                   for i in range(8)]
+            pygame.draw.polygon(surf, fill, pts)
+            pygame.draw.polygon(surf, edge, pts, 2)
+            pygame.draw.circle(surf, scale_color(edge, 1.2), (int(sx), int(sy)), max(1, int(r * 0.3)))
         elif kind == "mastery":
             pts = [(sx, sy - r), (sx + r * 0.8, sy), (sx, sy + r), (sx - r * 0.8, sy)]
             pygame.draw.polygon(surf, fill, pts)
@@ -331,7 +348,10 @@ class ConstellationScene(Scene):
     def node_tooltip(self, n, alloc):
         ui = self.app.ui
         col = node_color(n)
-        sector = BRANCHES[n.branch]["sector"] if n.branch >= 0 else ("Cross-branch" if n.kind == "mastery" else "")
+        sector = BRANCHES[n.branch]["sector"] if n.branch >= 0 else (
+            "Cross-branch" if n.kind in ("mastery", "unique") else "")
+        if n.kind == "unique" or (self.tree.original_count and n.id >= self.tree.original_count):
+            sector = (sector + "  //  Outer Expanse").strip(" /")
         lines = [(n.name, col), (f"{KIND_LABEL.get(n.kind, n.kind)}" + (f"  //  {sector}" if sector else ""), C.GREY)]
         for line in n.lines():
             lines.append(("  " + line, C.WHITE))
@@ -396,10 +416,11 @@ class ConstellationScene(Scene):
                          "Starting-asset perks also apply", "to the current cycle immediately."):
                 ui.text(surf, line, (px, y), 12, C.GREY)
                 y += 17
-        y = C.SCREEN_H - 168
+        y = C.SCREEN_H - 186
         ui.text(surf, "LEGEND", (px, y), 12, C.CRT, bold=True)
         legend = [("o  minor (+stat)", C.WHITE), ("O  notable (bundle)", C.WHITE), ("hex  major (gear licence)", C.WHITE),
-                  ("star  keystone (build-defining)", C.WHITE), ("diamond  mastery bridge", C.WHITE)]
+                  ("star  keystone (build-defining)", C.WHITE), ("diamond  mastery bridge", C.WHITE),
+                  ("octagon  unique (one of a kind)", C.WHITE)]
         for i, (t, c) in enumerate(legend):
             ui.text(surf, t, (px, y + 18 + i * 16), 11, C.GREY)
         ui.text(surf, "drag/WASD pan | wheel zoom | HOME centre", (px, C.SCREEN_H - 66), 11, C.CRT_DIM)

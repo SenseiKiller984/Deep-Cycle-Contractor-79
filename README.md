@@ -42,9 +42,12 @@ This produces `dist/DeepCycle-Contractor79.exe` (Windows) or `dist/DeepCycle-Con
 Build on the OS you are shipping for — PyInstaller does not cross-compile. The GitHub Actions workflow
 builds and smoke-tests both on every push and attaches them as downloadable artifacts.
 
-Saves live in `%APPDATA%\DeepCycleContractor79\` on Windows and
-`~/.local/share/deep-cycle-contractor-79/` on Linux. The game autosaves every minute and on every
-uplink, deploy, and quit.
+**Three save slots.** Each slot is an independent contractor. Use **Save Slots** on the title screen to
+load, start, overwrite or delete a slot; overwriting and deleting both ask for confirmation. **Continue**
+resumes the slot you played last. Saves live in `%APPDATA%\DeepCycleContractor79\` on Windows and
+`~/.local/share/deep-cycle-contractor-79/` on Linux, as `save1.json` to `save3.json`. A pre-slots
+`save.json` is moved into slot 1 automatically. The game autosaves every minute and on every uplink,
+deploy and quit.
 
 ---
 
@@ -156,6 +159,30 @@ Metallurgy (teal), Swarms (blue) and Adaptation (green):
   Transit, Subatomic Alchemy, Cold-Smelting Matrix, Singularity Furnace, Hivemind Sub-Core, Automated
   Monopoly, Hazard Absorption Converter, Kinetic Cargo and Geo-Thermal Battery.
 - **12 mastery bridges** (diamonds) fuse neighbouring branches.
+
+Beyond the keystones lies **the Outer Expanse**: 500 more nodes, for **1,789 in total**. 150 of them are
+**unique** (octagons), each hand-made with its own name and effects:
+
+- **Per-world bonuses:** drill speed, hazard resistance, freighter routes, gate stability and drone output
+  for a specific world.
+- **Per-ore bonuses:** yield, heat, market value, refining speed and ingot value for a specific ore.
+- **Per-contract bonuses:** payouts for a specific contract type.
+- **29 one-of-a-kind mechanics**, for example:
+  - *First Strike Doctrine:* +3 ore from the first vein you break after each deployment.
+  - *Echo-Lock Bit:* Chrono-Ferrite phase shifts no longer reset drill progress.
+  - *Value Sorter:* a full hold dumps cheap ore to make room for richer ore.
+  - *Gate Shepherd:* resonance shockwaves can't destroy depot cargo or drones.
+  - *Overcharge Protocol:* pad service is free when you return with a full hold.
+
+Six cross-branch **Paragons** link neighbouring branches at the frontier. The original 1,289 nodes are
+unchanged, so older saves keep their allocations.
+
+The **Meta-Constellation** now has 53 permanent upgrades, including:
+
+- Quantum Bank II, Core Resonance and Long Cycle (more Dark Matter Cores per rebirth);
+- licences for Xeno-7 and Magnetar Core at the start of each cycle;
+- prefab Battery Station and Outpost Refinery on Luna;
+- starting gear kits, Field Promotion, Broker's Favour and Earth Remembers.
 
 ---
 

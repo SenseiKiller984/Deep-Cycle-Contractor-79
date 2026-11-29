@@ -23,6 +23,26 @@ TABS = ["CONTRACTS", "LOGISTICS", "VAULT", "WORKSHOP", "STAR MAP", "EARTH", "ARC
 PLANET_NAMES = {"luna": "Luna", "mars": "Mars", "belt": "Ceres Field", "europa": "Europa", "io": "Io",
                 "xeno7": "Xeno-7", "magnetar": "Magnetar Core", "relay": "relay calibrations"}
 GLYPHS = "#$%&*+=?@[]{}<>/\\|~^01"
+
+
+def star_map_layout(i, t, rect):
+    """Sun, planet centre and orbit radii for planet ``i`` on the star map.
+
+    Planets sway gently on the sunward-facing right half of their orbits instead of
+    circling the sun, so they always stay inside ``rect`` (and never slide under the
+    navigation buttons on the left)."""
+    sun = (rect.x + 60, rect.centery)
+    radius = 70 + i * 74
+    rx, ry = radius * 0.9, radius * 0.62
+    ang = -0.9 + i * 0.3 + 0.07 * math.sin(t * 0.15 + i * 1.3)
+    cx = sun[0] + math.cos(ang) * rx
+    cy = sun[1] + math.sin(ang) * ry
+    size = 8 + (i + 1) * 3
+    cx = max(rect.x + size + 12, min(rect.right - size - 60, cx))
+    cy = max(rect.y + size + 16, min(rect.bottom - size - 26, cy))
+    return sun, (cx, cy), rx, ry
+
+
 DECRYPT_TIME = 3.5
 MAIN = pygame.Rect(226, 70, 1042, 612)
 
@@ -130,7 +150,8 @@ class TerminalScene(Scene):
         pygame.draw.line(surf, C.CRT_DIM, (0, 56), (C.SCREEN_W, 56))
         cursor = "_" if int(self.t * 2) % 2 == 0 else " "
         ui.text(surf, "C-79 RIG TERMINAL // UPLINK: EARTH COMMAND" + cursor, (16, 10), 20, C.CRT, bold=True)
-        ui.text(surf, f"CYCLE {s.cycle}  |  CONTRACTOR 79  |  SECTOR LINK {s.last_planet.upper()}", (16, 34), 12,
+        ui.text(surf, f"SLOT {s.slot}  |  CYCLE {s.cycle}  |  CONTRACTOR 79  |  SECTOR LINK {s.last_planet.upper()}",
+                (16, 34), 12,
                 C.CRT_DIM)
         items = [
             (f"{fmt_num(s.credits)} cr", C.GOLD),
@@ -229,8 +250,9 @@ class TerminalScene(Scene):
         right = pygame.Rect(MAIN.x + 524, MAIN.y + 14, 518, MAIN.h - 14)
         ui.panel(surf, left, "CONTRACT BOARD")
         ui.panel(surf, right, f"ACTIVE CONTRACTS  {len(s.contracts['active'])}/{st.contract_slots}")
-        if ui.button(surf, (left.right - 170, left.y + 12, 158, 26), "REFRESH  -100 cr", size=12,
-                     enabled=s.credits >= 100, tooltip="Replace every offer on the board"):
+        refresh = sim.board_refresh_cost(s)
+        if ui.button(surf, (left.right - 170, left.y + 12, 158, 26), f"REFRESH  -{refresh} cr", size=12,
+                     enabled=s.credits >= refresh, tooltip="Replace every offer on the board"):
             sim.refresh_board(s)
         ui.text(surf, "Offers expire. Factions pay on completion.", (left.x + 14, left.y + 18), 12, C.CRT_DIM)
         # available
@@ -652,10 +674,10 @@ class TerminalScene(Scene):
                          st.has(g["license"]), (lambda k=key: sim.buy_fleet_gear(s, k)), None))
         n_ships = len(s.fleet["ships"])
         rows.append(("Freighter", f"{n_ships}/{U.MAX_SHIPS} owned",
-                     (U.ship_cost(n_ships), {}) if n_ships < U.MAX_SHIPS else None, True, lambda: sim.buy_ship(s),
+                     (sim.ship_price(s), {}) if n_ships < U.MAX_SHIPS else None, True, lambda: sim.buy_ship(s),
                      "+1 hauler"))
         rows.append(("Mining Drone", f"{s.drones['owned']}/{sim.max_drones(s)} owned",
-                     (U.drone_cost(s.drones['owned']), {"silicon": 2}) if s.drones["owned"] < sim.max_drones(s)
+                     (sim.drone_price(s), {"silicon": 2}) if s.drones["owned"] < sim.max_drones(s)
                      else None, st.has("lic:drones"), lambda: sim.buy_drone(s), "+1 drone"))
         for name, cur, cost, lic, fn, nxt_label in rows:
             ui.text(surf, name.upper(), (col.x + 14, y), 13, C.CRT, bold=True)
@@ -679,18 +701,15 @@ class TerminalScene(Scene):
         s = self.state
         mp = pygame.Rect(MAIN.x, MAIN.y + 14, 640, MAIN.h - 14)
         ui.panel(surf, mp, "SOL SYSTEM // EXTRACTION LICENCES")
+        inner = mp.inflate(-4, -4)
+        ui.push_clip(surf, inner)
         sun = (mp.x + 60, mp.centery)
         pygame.draw.circle(surf, (60, 120, 220), sun, 16)
         pygame.draw.circle(surf, (110, 200, 140), (sun[0] - 4, sun[1] - 3), 6)
         ui.text(surf, "EARTH", (sun[0], sun[1] + 22), 12, C.CYAN, anchor="midtop", bold=True)
-        n = len(PLANETS)
         for i, p in enumerate(PLANETS):
-            radius = 70 + i * 74
-            ang = -0.9 + i * 0.3 + self.t * 0.02 * (n - i) / n
-            cx = sun[0] + math.cos(ang) * radius * 0.9
-            cy = sun[1] + math.sin(ang) * radius * 0.62
-            pygame.draw.ellipse(surf, (20, 40, 34), (sun[0] - radius * 0.9, sun[1] - radius * 0.62,
-                                                      radius * 1.8, radius * 1.24), 1)
+            _, (cx, cy), rx, ry = star_map_layout(i, self.t, mp)
+            pygame.draw.ellipse(surf, (20, 40, 34), (sun[0] - rx, sun[1] - ry, rx * 2, ry * 2), 1)
             pd = s.planets[p.key]
             size = 8 + p.tier * 3
             col = p.orbit_color if pd["unlocked"] else scale_color(p.orbit_color, 0.35)
@@ -706,6 +725,7 @@ class TerminalScene(Scene):
             if ui.clicked(hit):
                 self.selected_planet = p.key
                 self.app.audio.play("click")
+        ui.pop_clip(surf)
         # detail
         p = PLANET_BY_KEY[self.selected_planet]
         pd = s.planets[p.key]

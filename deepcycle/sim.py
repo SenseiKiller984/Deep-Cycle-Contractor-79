@@ -115,7 +115,13 @@ def _best_unit(depot):
 # ======================================================================================
 def fuel_cost(state, planet_key) -> int:
     p = PLANET_BY_KEY[planet_key]
-    return int(round(p.travel * 2.0 * state.stats().ship_fuel))
+    st = state.stats()
+    return int(round(p.travel * 2.0 * st.ship_fuel * max(0.2, 1 + st[f"fuel@{planet_key}"])))
+
+
+def route_speed(state, planet_key):
+    st = state.stats()
+    return st.ship_speed * (1 + st[f"speed@{planet_key}"])
 
 
 def ship_capacity(state) -> float:
@@ -137,7 +143,7 @@ def dispatch(state, ship_index, planet_key):
         return False, f"Need {cost} cr for fuel"
     state.credits -= cost
     st = state.stats()
-    t = PLANET_BY_KEY[planet_key].travel / st.ship_speed
+    t = PLANET_BY_KEY[planet_key].travel / route_speed(state, planet_key)
     ship.update(state="outbound", planet=planet_key, t=t, total=t, cargo={})
     return True, f"{ship['name']} launched for {PLANET_BY_KEY[planet_key].name} (-{cost} cr fuel)"
 
@@ -179,7 +185,7 @@ def _tick_fleet(state, st, dt):
                 cap = ship_capacity(state)
                 cargo, weight = _load_cargo(depot, cap)
                 ship["cargo"] = cargo
-                base = p.travel / st.ship_speed
+                base = p.travel / route_speed(state, p.key)
                 load = weight / max(1.0, st.ship_cap)
                 if st.has("ks:massslip") and load > 1.0:
                     t = base / 1.5
@@ -258,11 +264,15 @@ def _ship_arrive(state, st, ship):
         state.notify(f"{ship['name']} returned empty from {p.name}", C.GREY)
 
 
+def ship_price(state):
+    return int(U.ship_cost(len(state.fleet["ships"])) * max(0.2, 1 + state.stats()["ship_cost"]))
+
+
 def buy_ship(state):
     n = len(state.fleet["ships"])
     if n >= U.MAX_SHIPS:
         return False, "Hangar full"
-    cost = (U.ship_cost(n), {})
+    cost = (ship_price(state), {})
     if not state.pay(cost):
         return False, "Insufficient credits"
     state.fleet["ships"].append(_new_ship(n))
@@ -276,6 +286,11 @@ def structure_count(pd, kind):
     return sum(1 for s in pd.get("structures", []) if s.get("kind") == kind)
 
 
+def structure_cost(state, kind):
+    credits, mats = U.STRUCTURES[kind]["cost"]
+    return int(credits * max(0.2, 1 - state.stats()["build_discount"])), mats
+
+
 def placement_block(state, planet_key, kind):
     """Non-terrain reasons a structure can't be placed (None if it can)."""
     spec = U.STRUCTURES[kind]
@@ -286,7 +301,7 @@ def placement_block(state, planet_key, kind):
         return "gravity too strong for a kinetic rail"
     if structure_count(pd, kind) >= spec["max"]:
         return f"limit {spec['max']} per world"
-    if not state.can_afford(spec["cost"]):
+    if not state.can_afford(structure_cost(state, kind)):
         return "insufficient credits / ingots"
     return None
 
@@ -296,7 +311,7 @@ def place_structure(state, planet_key, kind, x):
     block = placement_block(state, planet_key, kind)
     if block:
         return False, block
-    state.pay(U.STRUCTURES[kind]["cost"])
+    state.pay(structure_cost(state, kind))
     pd = state.planets[planet_key]
     pd.setdefault("structures", []).append({"kind": kind, "x": x})
     if kind == "gate":
@@ -312,7 +327,7 @@ def demolish_structure(state, planet_key, structure):
         return False, "Nothing to demolish"
     structs.remove(structure)
     kind = structure["kind"]
-    refund = int(U.STRUCTURES[kind]["cost"][0] * 0.5)
+    refund = int(structure_cost(state, kind)[0] * 0.5)
     state.add_credits(refund, earned=False)
     if kind == "gate":
         pd["gate"] = None
@@ -320,7 +335,10 @@ def demolish_structure(state, planet_key, structure):
 
 
 def driver_miss_chance(state):
-    return max(0.0, 0.12 * (1 - state.stats()["driver_accuracy"]))
+    st = state.stats()
+    if st.has("u:driver_volley"):
+        return 0.0
+    return max(0.0, 0.12 * (1 - st["driver_accuracy"]))
 
 
 def gate_equilibrium(state, level, planet_key=None):
@@ -328,6 +346,7 @@ def gate_equilibrium(state, level, planet_key=None):
     eq = 100 - U.GATE_STRAIN[level] * max(0.1, 1 - st["gate_stability"])
     if planet_key is not None:
         eq += U.BATTERY_GATE_BONUS * min(2, structure_count(state.planets[planet_key], "battery"))
+        eq += st[f"gate@{planet_key}"]
     return min(100.0, eq)
 
 
@@ -347,7 +366,8 @@ def _tick_drivers(state, st, dt):
         if pd.get("gate") and pd["gate"].get("level", 0) > 0 and pd["gate"].get("offline", 0) <= 0:
             continue
         depot = pd["depot"]
-        pd["driver_budget"] = min(12.0 * n, pd.get("driver_budget", 0.0) + U.DRIVER_RATE * n * dt)
+        rate = U.DRIVER_RATE * n * (1 + st["driver_rate"])
+        pd["driver_budget"] = min(12.0 * n, pd.get("driver_budget", 0.0) + rate * dt)
         while depot:
             k = _best_unit(depot)
             if k is None:
@@ -404,12 +424,13 @@ def _tick_gates(state, st, dt):
             state.totals["shipped"] += 1
         if gate["stability"] < 15 and state.rng.random() < 0.06 * dt:
             gate["offline"] = 30.0
-            for k in list(depot):
-                _take(depot, k, int(depot[k] * 0.3))
-            assigned = state.drones["assigned"]
-            if assigned.get(key, 0) > 0:
-                assigned[key] -= 1
-                state.drones["owned"] = max(0, state.drones["owned"] - 1)
+            if not st.has("u:gate_shepherd"):
+                for k in list(depot):
+                    _take(depot, k, int(depot[k] * 0.3))
+                assigned = state.drones["assigned"]
+                if assigned.get(key, 0) > 0:
+                    assigned[key] -= 1
+                    state.drones["owned"] = max(0, state.drones["owned"] - 1)
             state.notify(f"RESONANCE SHOCKWAVE at {PLANET_BY_KEY[key].name} gate! Infrastructure damaged.",
                          C.RED, "explode")
 
@@ -439,7 +460,7 @@ def set_gate_level(state, planet_key, level):
 # ======================================================================================
 def drone_rate(state, planet_key):
     st = state.stats()
-    rate = 0.05 * (1 + st["drone_yield"] + st["drone_speed"])
+    rate = 0.05 * (1 + st["drone_yield"] + st["drone_speed"] + st[f"drone@{planet_key}"])
     if st.has("ks:hivemind"):
         rate *= 1 + st["drill_speed"] + st["rare_yield"]
     if st.has("auto_smelt_drones"):
@@ -474,12 +495,16 @@ def max_drones(state):
     return state.stats().drone_cap
 
 
+def drone_price(state):
+    return int(U.drone_cost(state.drones["owned"]) * max(0.2, 1 + state.stats()["drone_cost"]))
+
+
 def buy_drone(state):
     if not state.has("lic:drones"):
         return False, "Requires Drone Bay License (Constellation)"
     if state.drones["owned"] >= max_drones(state):
         return False, "Drone cap reached - unlock Swarm nodes"
-    cost = (U.drone_cost(state.drones["owned"]), {"silicon": 2})
+    cost = (drone_price(state), {"silicon": 2})
     if not state.pay(cost):
         return False, "Insufficient credits / Silicon Wafers"
     state.drones["owned"] += 1
@@ -516,7 +541,8 @@ def _tick_outposts(state, st, dt):
             pd["refine_budget"] = 0.0
             continue
         powered = structure_count(pd, "battery") > 0
-        pd["refine_budget"] = pd.get("refine_budget", 0.0) + dt * n * (1.5 if powered else 1.0)
+        pd["refine_budget"] = pd.get("refine_budget", 0.0) + dt * n * (1.5 if powered else 1.0) * (
+            1 + st["outpost_refine"])
         while raw:
             k = max(raw, key=lambda r: ORE_BY_KEY[r].value)
             need = refine_time(state, k) * U.OUTPOST_REFINE_SLOWDOWN
@@ -536,7 +562,7 @@ def _tick_outposts(state, st, dt):
 # ======================================================================================
 def refine_time(state, key):
     st = state.stats()
-    return 0.8 * (0.6 + 0.4 * ORE_BY_KEY[key].tier) / (1 + st["refine_speed"])
+    return 0.8 * (0.6 + 0.4 * ORE_BY_KEY[key].tier) / (1 + st["refine_speed"] + st[f"refine@{key}"])
 
 
 def queue_refine(state, key, n):
@@ -557,6 +583,10 @@ def queue_refine(state, key, n):
             state.notify(f"Cold-Smelted {n} {o.name} -> {n * 2} {o.ingot}", C.TEAL, "coin")
             return n
     _take(state.vault, key, n)
+    if n >= 50 and st.has("u:bulk_discount"):
+        bonus = n // 10
+        _add(state.ingots, key, bonus)
+        state.notify(f"Bulk smelting contract: +{bonus} {o.ingot}", C.TEAL)
     for entry in state.refinery["queue"]:
         if entry["ore"] == key:
             entry["n"] += n
@@ -603,6 +633,7 @@ def price(state, key, refined=False):
     phase = ORE_INDEX[key] * 1.7 + (0.9 if refined else 0.0)
     fluct = 1 + 0.12 * math.sin(state.sim_time / 70.0 + phase)
     sat = state.market["sat"].get(key + (":i" if refined else ""), 1.0)
+    base *= 1 + st[f"value@{key}"] + (st[f"ingot@{key}"] if refined else 0.0)
     return base * (1 + st["market_price"]) * fluct * sat
 
 
@@ -626,7 +657,7 @@ def sell(state, key, n, refined=False):
 def _tick_market(state, dt):
     sat = state.market["sat"]
     for k in list(sat):
-        sat[k] = min(1.0, sat[k] + 0.006 * dt)
+        sat[k] = min(1.0, sat[k] + 0.006 * dt * (2.0 if state.stats().has("u:market_whisper") else 1.0))
         if sat[k] >= 1.0:
             del sat[k]
 
@@ -728,7 +759,7 @@ def gen_contract(state, kind=None, black=False):
             c["reward_insight"] += 3
             c["relic"] = True
             c["faction"] = "ferrosynd"
-            c["deadline"] = rng.uniform(420, 600)
+            c["deadline"] = rng.uniform(420, 600) * (1.5 if state.stats().has("u:black_ledger") else 1.0)
     elif kind == "harvest":
         p = rng.choice(planets)
         ore_key = _weighted(rng, [(e[0], e[3]) for e in p.ores])
@@ -800,7 +831,12 @@ def _available_ores_has_tier(state, tier):
     return any(t >= 1 for t in _available_ores(state).values())
 
 
-def refresh_board(state, cost=100):
+def board_refresh_cost(state):
+    return int(100 * max(0.1, 1 + state.stats()["board_refresh"]))
+
+
+def refresh_board(state, cost=None):
+    cost = board_refresh_cost(state) if cost is None else cost
     if state.credits < cost:
         return False
     state.credits -= cost
@@ -855,11 +891,14 @@ def complete_contract(state, c):
     st = state.stats()
     if c in state.contracts["active"]:
         state.contracts["active"].remove(c)
-    reward = int(c["reward_cr"] * (1 + st["contract_payout"]))
+    reward = int(c["reward_cr"] * (1 + st["contract_payout"] + st[f"payout@{c['kind']}"]))
     state.add_credits(reward)
     state.totals["contracts"] += 1
     state.notify(f"CONTRACT COMPLETE: +{reward:,} cr  // {contract_title(c)}", C.GOLD, "coin")
-    state.gain_insight(c["reward_insight"], "contract")
+    if st.has("u:contract_echo") and state.rng.random() < 0.10:
+        state.add_credits(reward)
+        state.notify(f"CONTRACT ECHO: the payment cleared twice (+{reward:,} cr)", C.GOLD, "coin")
+    state.gain_insight(c["reward_insight"] + st["contract_insight"], "contract")
     if c.get("relic"):
         missing = [r for r in U.RELICS if r not in state.relics and r not in U.LORE_RELICS]
         if missing:
@@ -1070,11 +1109,17 @@ def supply_project(state, key):
 
 
 def project_scale(state):
-    return 1 + 0.3 * (state.cycle - 1)
+    scale = 1 + 0.3 * (state.cycle - 1)
+    return scale * (0.85 if state.has("meta:projects") else 1.0)
 
 
 def rebirth_cores(state) -> int:
-    return int(4 + math.sqrt(max(0.0, state.totals.get("cycle_credits", 0)) / 2000) + 2 * (state.cycle - 1))
+    cores = 4 + math.sqrt(max(0.0, state.totals.get("cycle_credits", 0)) / 2000) + 2 * (state.cycle - 1)
+    if state.has("meta:coresx"):
+        cores *= 1.25
+    if state.has("meta:cores2"):
+        cores += 2
+    return int(cores)
 
 
 def rebirth(state):
@@ -1100,7 +1145,7 @@ def recover_log(state, planet_key):
             found.append(log["id"])
             state.notify(f"LOG RECOVERED: {log['title']}  [{THREADS[log['thread']]['name']}]",
                          THREADS[log["thread"]]["color"], "lore")
-            state.gain_insight(1, "archive")
+            state.gain_insight(1 + state.stats()["log_insight"], "archive")
             _check_thread(state, log["thread"])
             return log
     return None

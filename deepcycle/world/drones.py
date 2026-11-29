@@ -157,7 +157,7 @@ class DroneSwarm:
 
     def _power(self, ore):
         st = self.host.state.stats()
-        p = 0.55 * (1 + st["drone_yield"] + st["drone_speed"]) * self.mult
+        p = 0.55 * (1 + st["drone_yield"] + st["drone_speed"] + st["drone_power"]) * self.mult
         if st.has("ks:hivemind"):
             p *= 1 + st["drill_speed"]
         if ore.mechanic == "cryo" and not st.has("gear:preheater"):
@@ -279,8 +279,11 @@ class DroneSwarm:
         self.reserved.add(d.target)
         return ok
 
+    def hopper(self):
+        return HOPPER + int(self.host.state.stats()["drone_hopper"])
+
     def _next_or_home(self, d):
-        if d.load < HOPPER:
+        if d.load < self.hopper():
             hit = self.find_target(d.tile, CHAIN_RADIUS)
             if hit:
                 self._launch(d, *hit)
@@ -315,6 +318,8 @@ class DroneSwarm:
             n += v
         d.cargo = {}
         self.deposited += n
+        if h.state.stats().has("u:drone_return_insight"):
+            h.state.gain_insight(0.05 * n)
         x, y = h.depot_point()
         h.floaters.add(x, y - 24, f"+{n} DRONE HAUL", (120, 190, 255), 1.2, 13)
         h.audio.play("dock", 0.35)

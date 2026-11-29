@@ -13,6 +13,8 @@ import math
 import random
 
 from . import config as C
+from .data.expanse import (CONTRACT_KIND_NAMES, EXPANSE_MINORS, NEW_STAT_LABELS, PARAGONS, QUAL_LABELS,
+                           UNIQUE_FLAG_TEXT, UNIQUES)
 
 # --------------------------------------------------------------------------------------
 # stat vocabulary
@@ -107,10 +109,33 @@ FLAG_TEXT = {
 }
 
 
+STAT_LABELS.update(NEW_STAT_LABELS)
+FLAG_TEXT.update(UNIQUE_FLAG_TEXT)
+
+
+def _qualifier_name(q):
+    from .data.ores import ORE_BY_KEY
+    from .data.planets import PLANET_BY_KEY
+    if q in PLANET_BY_KEY:
+        return PLANET_BY_KEY[q].name
+    if q in ORE_BY_KEY:
+        return ORE_BY_KEY[q].name
+    return CONTRACT_KIND_NAMES.get(q, q)
+
+
+def stat_label(key):
+    """(label, mode) for plain and qualified (``base@qualifier``) stat keys."""
+    if "@" in key:
+        base, q = key.split("@", 1)
+        template, mode = QUAL_LABELS.get(base, (base + " ({q})", "pct"))
+        return template.format(q=_qualifier_name(q)), mode
+    return STAT_LABELS.get(key, (key, "pct"))
+
+
 def describe_effects(effects: dict, flags=()) -> list:
     out = []
     for key, val in effects.items():
-        label, mode = STAT_LABELS.get(key, (key, "pct"))
+        label, mode = stat_label(key)
         if mode == "pct":
             out.append(f"{'+' if val >= 0 else ''}{val * 100:.1f}% {label}".replace(".0%", "%"))
         else:
@@ -307,6 +332,7 @@ class Tree:
     def __init__(self, title, currency):
         self.title = title
         self.currency = currency
+        self.original_count = 0
         self.nodes = []
         self.edges = []
         self.root = 0
@@ -495,7 +521,73 @@ def build_constellation(seed=79) -> Tree:
         tree.link(m, edge_a)
         tree.link(m, edge_b)
 
+    tree.original_count = len(tree.nodes)
+    _build_expanse(tree, branch_rings, seed)
     return tree
+
+
+# --------------------------------------------------------------------------------------
+# THE OUTER EXPANSE (appended after the original nodes so their ids never change)
+# --------------------------------------------------------------------------------------
+EXPANSE_R0 = 1340.0
+EXPANSE_STEP = 64.0
+EXPANSE_COUNTS = [[14, 15, 16, 18, 19]] * 4 + [[14, 15, 17, 18, 19]] * 2
+UNIQUES_PER_RING = [4, 5, 5, 5, 5]
+
+
+def _build_expanse(tree, branch_rings, seed):
+    rng = _Rng(seed * 7919 + 17)
+    expanse = []
+    for b, br in enumerate(BRANCHES):
+        base = math.radians(br["angle"])
+        pool = EXPANSE_MINORS[br["key"]]
+        prev = branch_rings[b][RINGS]
+        rings = []
+        for k, n in enumerate(EXPANSE_COUNTS[b]):
+            step = 2 * SECTOR_HALF / n
+            ring = []
+            for j in range(n):
+                ang = base - SECTOR_HALF + (j + 0.5) * step + rng.uniform(-0.25, 0.25) * step
+                rad = EXPANSE_R0 + EXPANSE_STEP * k + rng.uniform(-9, 9)
+                stat, amount, names = pool[int(rng.random() * len(pool)) % len(pool)]
+                node = tree.add(Node(0, *_polar(ang, rad), "minor", b, rng.choice(names), {stat: amount},
+                                     ring=RINGS + 2 + k))
+                ring.append((ang, node))
+            ring.sort(key=lambda t: t[0])
+            prev_angles = [math.atan2(p.y, p.x) for p in prev]
+            for ang, node in ring:
+                order = sorted(range(len(prev)), key=lambda i: abs(_angdiff(prev_angles[i], ang)))
+                tree.link(node, prev[order[0]])
+                if len(order) > 1 and rng.random() < 0.28:
+                    tree.link(node, prev[order[1]])
+            for i in range(len(ring) - 1):
+                if rng.random() < 0.22:
+                    tree.link(ring[i][1], ring[i + 1][1])
+            prev = [node for _, node in ring]
+            rings.append(prev)
+        # hand-authored uniques, spread evenly across each ring
+        uniques = iter(UNIQUES[br["key"]])
+        for k, count in enumerate(UNIQUES_PER_RING):
+            ring = rings[k]
+            for i in range(count):
+                node = ring[min(len(ring) - 1, int((i + 0.5) * len(ring) / count))]
+                name, eff, flags = next(uniques)
+                node.kind = "unique"
+                node.name = name
+                node.effects = dict(eff)
+                node.flags = tuple(flags)
+        expanse.append(rings)
+    # cross-branch Paragons on the middle Expanse ring
+    for a, b, name, eff in PARAGONS:
+        ra, rb = expanse[a][2], expanse[b][2]
+        ang_a = math.radians(BRANCHES[a]["angle"]) + SECTOR_HALF
+        ang_b = math.radians(BRANCHES[b]["angle"]) - SECTOR_HALF
+        edge_a = min(ra, key=lambda nd: abs(_angdiff(math.atan2(nd.y, nd.x), ang_a)))
+        edge_b = min(rb, key=lambda nd: abs(_angdiff(math.atan2(nd.y, nd.x), ang_b)))
+        x, y = _polar(math.radians(BRANCHES[a]["angle"] + 30), EXPANSE_R0 + EXPANSE_STEP * 2 + 6)
+        p = tree.add(Node(0, x, y, "unique", -1, name, eff, (), ring=RINGS + 4))
+        tree.link(p, edge_a)
+        tree.link(p, edge_b)
 
 
 def _angdiff(a, b):
@@ -532,6 +624,40 @@ META_NODES = [
     ("insight2", "Insight Resonance II", -150, 220, 2, {"insight_gain": 0.25}, (), "insight1"),
     ("market", "Market Memory", -170, 310, 2, {"market_price": 0.10, "contract_payout": 0.10}, (), "insight2"),
     ("prestige", "Contract Prestige", -130, 320, 3, {"contract_slots": 1, "contract_payout": 0.15}, (), "insight2"),
+    # --- outer band -------------------------------------------------------------------------
+    ("bank2", "Quantum Bank II", -78, 510, 6, {}, ("meta:bank2",), "bank"),
+    ("insight_seed", "Insight Inheritance", -100, 425, 3, {}, ("meta:insight5",), "seed3"),
+    ("cores1", "Core Resonance", -96, 530, 4, {}, ("meta:cores2",), "insight_seed"),
+    ("cores2", "Long Cycle", -104, 635, 7, {}, ("meta:coresx",), "cores1"),
+    ("xeno_route", "Charter Licences", -52, 505, 5, {}, ("meta:xenoroute",), "deep_routes"),
+    ("mag_route", "Magnetar Clearance", -54, 615, 8, {}, ("meta:magroute",), "xeno_route"),
+    ("fleetkit", "Seasoned Hauler", -30, 425, 3, {}, ("meta:fleetkit",), "fleet2"),
+    ("freight_card", "Freight Union Card", -30, 535, 3, {"fuel_cost": -0.20, "ship_cost": -0.20}, (), "fleetkit"),
+    ("gatewright", "Gatewright's Oath", -12, 445, 4, {"gate_stability": 0.15, "gate_throughput": 0.15}, (),
+     "gate"),
+    ("kinetic_legacy", "Kinetic Legacy", -8, 560, 4, {"driver_rate": 0.25, "driver_accuracy": 0.20}, (),
+     "gatewright"),
+    ("hangar", "Hangar Legacy", 16, 425, 3, {"drone_hopper": 1}, (), "swarm"),
+    ("swarm_memory", "Swarm Memory", 20, 535, 4, {"drone_power": 0.30, "drone_speed": 0.15}, (), "hangar"),
+    ("blueprints", "Outpost Blueprints", 52, 330, 2, {"build_discount": 0.20}, (), "drones2"),
+    ("prefab_battery", "Prefab Battery Station", 50, 440, 3, {}, ("meta:battery",), "blueprints"),
+    ("prefab_refinery", "Prefab Outpost Refinery", 46, 550, 4, {}, ("meta:refinery",), "prefab_battery"),
+    ("habits", "Old Contractor's Habits", 74, 430, 2, {"cool_power": 0.25, "cool_cd": 0.20}, (), "drill3"),
+    ("deep_memory", "Deep Memory", 93, 445, 3, {"deep_drill": 0.05}, (), "drill3"),
+    ("veteran2", "Field Promotion", 112, 520, 6, {}, ("meta:veteran2",), "veteran"),
+    ("starterkit", "Scanner Inheritance", 127, 475, 2, {}, ("meta:starterkit",), "veteran"),
+    ("gearkit", "Cold Start Protocol", 143, 425, 3, {}, ("meta:gearkit",), "hazard"),
+    ("armour", "Armoured Legacy", 160, 430, 3, {"hull": 0.20, "fall_resist": 0.30}, (), "hazard"),
+    ("tireless", "Tireless Rig", 176, 445, 3, {"energy_cap": 0.20, "energy_regen": 0.5}, (), "armour"),
+    ("ferro_pact", "Ferro Pact", -168, 425, 2, {"value@iron": 0.30, "value@titanium": 0.20}, (), "market"),
+    ("exotic_futures", "Exotic Futures", -170, 535, 4,
+     {"value@chrono": 0.20, "value@darkmatter": 0.20, "value@neutronium": 0.20}, (), "ferro_pact"),
+    ("board_memory", "Board Memory", -134, 430, 3, {"contract_slots": 1, "board_refresh": -0.50}, (), "prestige"),
+    ("brokers_favour", "Broker's Favour", -128, 545, 5, {}, ("ks:shadowbroker",), "board_memory"),
+    ("lore_echo", "Echo of 78", -150, 330, 2, {"insight_gain": 0.10, "log_insight": 1}, (), "insight2"),
+    ("refinery_legacy", "Refinery Legacy", -151, 445, 3, {"refine_lines": 1, "refine_speed": 0.20}, (),
+     "lore_echo"),
+    ("projects", "Earth Remembers", -112, 330, 4, {}, ("meta:projects",), "prestige"),
 ]
 
 META_FLAG_TEXT = {
@@ -544,6 +670,19 @@ META_FLAG_TEXT = {
     "meta:drones": "Start each cycle with 3 mining drones (Drone Bay pre-licensed)",
     "meta:drones2": "Start each cycle with 3 more mining drones",
     "meta:veteran": "Start each cycle with every rig upgrade at level 1",
+    "meta:bank2": "Keep 25% of your credits through each Earth Rebirth",
+    "meta:insight5": "Start each cycle with +5 Insight",
+    "meta:cores2": "+2 Dark Matter Cores from every Earth Rebirth",
+    "meta:coresx": "+25% Dark Matter Cores from every Earth Rebirth",
+    "meta:xenoroute": "Start each cycle with Xeno-7 licensed",
+    "meta:magroute": "Start each cycle with Magnetar Core licensed",
+    "meta:fleetkit": "Start each cycle with expanded cargo bays and ceramic heat tiles",
+    "meta:battery": "Start each cycle with a Battery Station on Luna",
+    "meta:refinery": "Start each cycle with an Outpost Refinery on Luna",
+    "meta:veteran2": "Start each cycle with the Drill Assembly and Thrusters at level 2",
+    "meta:starterkit": "Start each cycle with the Deep Scanner and a Percussion Drill Head",
+    "meta:gearkit": "Start each cycle with Thermal Shielding and Pressure Plating",
+    "meta:projects": "Earth megaprojects need 15% fewer ingots",
 }
 FLAG_TEXT.update(META_FLAG_TEXT)
 

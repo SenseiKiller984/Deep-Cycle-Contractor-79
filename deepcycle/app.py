@@ -42,6 +42,7 @@ class App:
         pygame.init()
         pygame.key.set_repeat()
         self.settings = paths.load_settings()
+        paths.migrate_legacy_save()
         if fullscreen is not None:
             self.settings["fullscreen"] = fullscreen
         self.fast = fast
@@ -114,6 +115,8 @@ class App:
         from .scenes.mining import MiningScene
         from .scenes.terminal import TerminalScene
         self.state = state
+        self.settings["last_slot"] = state.slot
+        paths.save_settings(self.settings)
         self.terrain_cache.clear()
         sim.fill_board(state)
         if not state.tutorial_seen and state.totals.get("tiles", 0) == 0:

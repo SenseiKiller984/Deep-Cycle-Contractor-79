@@ -104,6 +104,19 @@ class MiningScene(Scene):
         STR.seat_all(self.terrain, self.structures)   # anything registered since the terrain was made
         self.spawn_rig(full=True)
         self.swarm = DroneSwarm(self, self.state.drones["assigned"].get(planet_key, 0))
+        st = self.st
+        self.first_strike = st.has("u:first_strike")
+        self.free_service = False
+        self.auto_scan_t = 10.0
+        reveal = {RUIN, ARCHIVE} if st.has("u:ruin_map") else set()
+        if st.has("u:relay_beacon"):
+            reveal.add(RELAY)
+        if reveal:
+            tr = self.terrain
+            for i, t in enumerate(tr.tiles):
+                if t in reveal and not tr.revealed[i]:
+                    tr.revealed[i] = 1
+                    tr.dirty.add(i)
         self.cam_x = self.rig.x - C.SCREEN_W / 2
         self.cam_y = self.rig.y - C.SCREEN_H * 0.45
         self._build_sky()
@@ -122,6 +135,13 @@ class MiningScene(Scene):
         if self.st.has("gear:thermal") and a > 20:
             a = 20
         return a
+
+    def cargo_weight(self):
+        """Cargo weight as the thrusters feel it (Phase Ballast halves Neutronium-X)."""
+        w = self.rig.cargo_weight
+        if self.st.has("u:neutron_ballast"):
+            w -= 25.0 * self.rig.cargo.get("neutronium", 0)
+        return w
 
     def depot_point(self):
         return (self.terrain.pad_x + PAD_HALF) * T - 8, SKY_ROWS * T - 70
@@ -256,9 +276,12 @@ class MiningScene(Scene):
         rig = self.rig
         if rig.cool_cd > 0 or rig.energy < 3:
             return
-        rig.cool_cd = 0.9
+        st = self.st
+        rig.cool_cd = 0.9 * max(0.2, 1 - st["cool_cd"])
         rig.energy -= 3
-        rig.heat -= 32 * self.st.cooling
+        rig.heat -= 32 * st.cooling * (1 + st["cool_power"])
+        if st.has("u:heat_sink_insight"):
+            self.state.gain_insight(0.02)
         self.app.audio.play("cool", 0.6)
         for _ in range(3):
             self.particles.burst(rig.x, rig.y - 4, (160, 230, 255), 6, 140, 0.5, 3, -60)
@@ -277,18 +300,19 @@ class MiningScene(Scene):
         rig = self.rig
         return rig.anchored or (self.st.has("gear:anchor") and rig.drilling and rig.on_ground)
 
-    def scan(self):
+    def scan(self, free=False):
         if not self.st.has("gear:scanner"):
             self.floaters.add(self.rig.x, self.rig.y - 24, "NO SCANNER (WORKSHOP)", C.GREY)
             return
-        if self.scan_t > 0 or self.rig.energy < 6:
+        if self.scan_t > 0 or (self.rig.energy < 6 and not free):
             return
-        self.rig.energy -= 6
+        if not free:
+            self.rig.energy -= 6
         self.scan_t = 6.0
         self.scan_ring = 0.0
         self.app.audio.play("ping", 0.7)
         cx, cy = self.rig.tile()
-        r = int(14 * (1 + self.st["light_radius"]))
+        r = int(14 * (1 + self.st["light_radius"] + self.st["scan_radius"]))
         tr = self.terrain
         self.scan_marks = []
         for y in range(max(0, cy - r), min(tr.h, cy + r + 1)):
@@ -314,7 +338,7 @@ class MiningScene(Scene):
     def recall(self):
         st = self.st
         free = st.has("free_recall")
-        cost = 0 if free else 120 * self.planet.tier
+        cost = 0 if free else int(120 * self.planet.tier * max(0.0, 1 - st["recall_discount"]))
         rig = self.rig
         lost = 0
         if not free:
@@ -349,7 +373,7 @@ class MiningScene(Scene):
                     self.floaters.add(rig.x, rig.y - 30, "HAZARD ABSORBED", C.GREEN)
                 self.absorb_t = 5.0
                 return
-            amount *= (1 - st.hazard_resist) * st.hazard_scale
+            amount *= (1 - min(0.9, st.hazard_resist + st[f"hazard@{self.pk}"])) * st.hazard_scale
         rig.hull -= amount
         if amount >= 2.5:
             self.hurt_flash = 0.25
@@ -425,16 +449,26 @@ class MiningScene(Scene):
         if st.has("thermal_synergy") and rig.heat > st.max_heat * 0.5:
             p *= 1.25
         if st.has("ks:kineticcargo") and direction[1] == 0:
-            p *= 1 + 2 * max(0.0, min(1.0, rig.cargo_weight / max(1.0, st.weight_limit)))
+            p *= 1 + 2 * max(0.0, min(1.0, self.cargo_weight() / max(1.0, st.weight_limit)))
         preheat = st.has("gear:preheater")
         if rig.heat < -20 and not preheat:
             p *= 0.65
         if is_ore(tile) and ore_of(tile).mechanic == "cryo" and not preheat:
             p *= 0.2
-        return p
+        extra = st[f"drill@{self.pk}"] + (st["ore_drill"] if is_ore(tile) else st["soft_drill"])
+        depth_m = max(0.0, (rig.y / T - SKY_ROWS) * C.METERS_PER_TILE)
+        extra += min(1.0, st["deep_drill"] * depth_m / 100.0)
+        if st.has("u:storm_rider") and self.storm_active > 0:
+            extra += 0.30
+        if st.has("u:drone_escort"):
+            extra += 0.05 * self.swarm.counts()["bay"]
+        return p * (1 + extra)
 
     def on_drill_start(self, tx, ty, tile):
         if is_ore(tile) and ore_of(tile).mechanic == "sentient" and not self.st.has("gear:containment"):
+            if self.st.has("u:merc_bait") and self.anchored():
+                self.floaters.add(tx * T + 16, ty * T - 6, "BAITED - IT HOLDS STILL", (220, 225, 235))
+                return
             self.merc_flee(tx, ty)
 
     def merc_flee(self, tx, ty):
@@ -474,8 +508,17 @@ class MiningScene(Scene):
             self.rig.energy = min(st.max_energy, self.rig.energy + 0.4)
         if is_ore(tile):
             o = ore_of(tile)
-            n = 1 + (1 if self.rng.random() < st["rare_yield"] else 0)
+            n = 1 + (1 if self.rng.random() < st["rare_yield"] + st[f"yield@{o.key}"] else 0)
+            if self.first_strike:
+                self.first_strike = False
+                n += 3
+                self.floaters.add(cx, cy - 34, "FIRST STRIKE +3", C.GOLD, 1.6, 15)
             self.collect(o.key, n, cx, cy)
+            if o.mechanic == "cryo" and st.has("u:cryo_quench"):
+                self.rig.heat = self.ambient()
+                self.floaters.add(self.rig.x, self.rig.y - 30, "QUENCHED", C.CYAN)
+            if o.key == "ice" and st.has("u:ice_battery"):
+                self.rig.energy = min(st.max_energy, self.rig.energy + 3)
             if o.mechanic == "graviton":
                 self.graviton_event(tx, ty)
             if st.has("ks:shatterpoint") and self.shatter_cd <= 0:
@@ -489,9 +532,10 @@ class MiningScene(Scene):
                 self.collect("datacore", 1, cx, cy)
                 self.floaters.add(cx, cy - 30, "ARCHIVE ALREADY READ", C.GREY, 1.6)
         elif tile == RUIN:
-            if self.rng.random() < 0.03 and sim.recover_log(self.state, self.pk):
+            luck = 1 + st["ruin_luck"]
+            if self.rng.random() < 0.03 * luck and sim.recover_log(self.state, self.pk):
                 self.floaters.add(cx, cy - 18, "DATA FRAGMENT DECODED", (255, 190, 90), 2.0, 14)
-            elif self.rng.random() < 0.22:
+            elif self.rng.random() < 0.22 * luck:
                 self.collect("datacore", 1, cx, cy)
             else:
                 self.collect("scrap", 1 + (self.rng.random() < 0.3), cx, cy)
@@ -502,7 +546,7 @@ class MiningScene(Scene):
             else:
                 self.explode_at(cx, cy, 2.2, 28)
         else:
-            self.state.gain_insight(0.004)
+            self.state.gain_insight(0.004 * (1 + st["mine_insight"]))
 
     def collect(self, key, n, x, y):
         st = self.st
@@ -517,6 +561,20 @@ class MiningScene(Scene):
             dest = "gate"
         else:
             space = st.cargo_slots - rig.cargo_units
+            if space < n and st.has("u:auto_jettison") and key != "datacore":
+                dumped = 0
+                for _ in range(n - max(0, space)):
+                    cheap = min((k for k in rig.cargo if ORE_BY_KEY[k].value < o.value),
+                                key=lambda k: ORE_BY_KEY[k].value, default=None)
+                    if cheap is None:
+                        break
+                    rig.cargo[cheap] -= 1
+                    if rig.cargo[cheap] <= 0:
+                        del rig.cargo[cheap]
+                    space += 1
+                    dumped += 1
+                if dumped:
+                    self.floaters.add(rig.x, rig.y - 46, f"VALUE SORTER: DUMPED {dumped}", C.AMBER, 1.0, 12)
             take = max(0, min(n, space))
             if take < n:
                 self.floaters.add(rig.x, rig.y - 34, "CARGO FULL", C.RED)
@@ -526,7 +584,7 @@ class MiningScene(Scene):
             rig.cargo[key] = rig.cargo.get(key, 0) + take
             n = take
         self.state.totals["ore"] += n
-        self.state.gain_insight(o.insight * n)
+        self.state.gain_insight(o.insight * n * (1 + st["mine_insight"]))
         sim.record_harvest(self.state, self.pk, key, n)
         suffix = {"cargo": "", "earth": " >> EARTH", "gate": " >> GATE"}[dest]
         self.floaters.add(x, y - 8, f"+{n} {o.name}{suffix}", o.accent if o.tier > 1 else C.WHITE, 1.2, 14)
@@ -539,6 +597,8 @@ class MiningScene(Scene):
         if self.anchored():
             self.floaters.add(rig.x, rig.y - 30, "ANCHORED - PULL RESISTED", C.CYAN)
             self.particles.burst(tx * T + 16, ty * T + 16, (120, 160, 255), 20, 90, 1.0, 3, 0, glow=True)
+            if self.st.has("u:gravity_surf"):
+                self.collect("graviton", 2, tx * T + 16, ty * T)
             return
         tr = self.terrain
         rr = rig.rect().inflate(4, 4)
@@ -655,7 +715,7 @@ class MiningScene(Scene):
         down = app.held(*KEYS_DOWN)
         anchored = self.anchored()
         powered = rig.energy > 0
-        weight = rig.cargo_weight
+        weight = self.cargo_weight()
         wfrac = max(0.0, weight / max(1.0, st.weight_limit))
         over = weight > st.weight_limit
         grav = GRAVITY * self.planet.gravity
@@ -722,7 +782,9 @@ class MiningScene(Scene):
         rig.vy = max(-MAX_RISE, min(MAX_FALL, rig.vy))
         impact = rig.move(tr, dt)
         if impact > SAFE_IMPACT:
-            dmg = (impact - SAFE_IMPACT) * 0.09
+            dmg = (impact - SAFE_IMPACT) * 0.09 * max(0.0, 1 - st["fall_resist"])
+            if st.has("u:soft_landing") and impact < SAFE_IMPACT * 2:
+                dmg = 0.0
             self.damage(dmg)
             self.shake = max(self.shake, dmg * 0.6)
             self.particles.burst(rig.x, rig.bottom, (150, 140, 130), 10, 140, 0.5, 3)
@@ -784,7 +846,8 @@ class MiningScene(Scene):
                             if self.phase_warned != (tx, ty):
                                 self.app.audio.play("phase", 0.4)
                             self.phase_warned = (tx, ty)
-                        rig.drill_progress = 0.0
+                        if not st.has("u:chrono_echo"):
+                            rig.drill_progress = 0.0
                     if drilling_ore and drilling_ore.mechanic == "hard" and not st.has("gear:percussion"):
                         rig.ricochet_t += dt
                         if rig.ricochet_t > 0.55:
@@ -808,11 +871,11 @@ class MiningScene(Scene):
         # -- energy -------------------------------------------------------------------
         drain = 0.10
         if rig.thrusting:
-            drain += 2.2
+            drain += 2.2 * max(0.2, 1 + st["thrust_energy"])
         if rig.drilling:
             drain += 1.2 * max(0.25, 1 + st["drill_energy"]) * (4.0 if st.has("ks:tetherless") else 1.0)
             if drilling_ore and drilling_ore.mechanic == "void":
-                drain += 5.0
+                drain += -3.0 if st.has("u:void_siphon") else 5.0
         if abs(rig.vx) > 5:
             drain += 0.15
         if self.storm_active > 0 and self.storm_kind == "dust_storm" and cy - SKY_ROWS < 12:
@@ -830,13 +893,18 @@ class MiningScene(Scene):
         if rig.drilling:
             src += 7.0
             if drilling_ore:
-                src += drilling_ore.heat
+                h = drilling_ore.heat
+                if h > 0:
+                    h *= max(0.0, 1 + st[f"heat@{drilling_ore.key}"])
+                src += h
         if rig.thrusting:
             src += 3.0
         in_lava = any(tr.get(x, y) == LAVA for x in range(int(rig.left // T), int((rig.right - 0.01) // T) + 1)
                       for y in range(int(rig.top // T), int((rig.bottom - 0.01) // T) + 1))
         if in_lava:
             k = 0.25 if st.has("gear:thermal") else 1.0
+            if st.has("u:lava_surfer"):
+                k *= 0.1
             src += 30 * k
             self.damage(20 * k * dt, env=True, quiet=True)
             if self.rng.random() < 0.3:
@@ -859,7 +927,7 @@ class MiningScene(Scene):
         # -- relay calibration ------------------------------------------------------------
         near = self.near_relay()
         if near and app.held(pygame.K_c):
-            self.calib += dt / 2.5
+            self.calib += dt / (1.25 if st.has("u:relay_beacon") else 2.5)
             if self.rng.random() < 0.5:
                 x, y = self.terrain.relays[near]
                 self.beams.add(rig.x, rig.y, x * T + 16, y * T + 6, C.CYAN, 0.2)
@@ -880,8 +948,15 @@ class MiningScene(Scene):
             self.unload()
         if self.on_pad:
             self.service(dt)
+        else:
+            self.free_service = False
         self.was_on_pad = self.on_pad
         tr.reveal(cx, cy, 4 + int(2 * st["light_radius"]))
+        if st.has("u:deep_signal") and st.has("gear:scanner") and depth_frac > 0.5:
+            self.auto_scan_t -= dt
+            if self.auto_scan_t <= 0:
+                self.auto_scan_t = 10.0
+                self.scan(free=True)
 
     # ==================================================================================
     # surface outposts, audio director, build mode
@@ -895,9 +970,9 @@ class MiningScene(Scene):
                 if s["kind"] != "battery" or s.get("y") is None:
                     continue
                 bx, by = STR.center_px(s)
-                if math.hypot(rig.x - bx, rig.y - by) < U.BATTERY_RANGE * T:
+                if math.hypot(rig.x - bx, rig.y - by) < U.BATTERY_RANGE * T * (1 + st["battery_range"]):
                     link = True
-                    rig.energy = min(st.max_energy, rig.energy + U.BATTERY_CHARGE * dt)
+                    rig.energy = min(st.max_energy, rig.energy + U.BATTERY_CHARGE * (1 + st["battery_charge"]) * dt)
                     if self.rng.random() < 0.3:
                         self.beams.add(bx + self.rng.uniform(-10, 10), by - 22, rig.x, rig.y, (150, 255, 200), 0.12)
         if link and not self.battery_link:
@@ -1048,7 +1123,7 @@ class MiningScene(Scene):
             hx, hy = hs["x"] * T - self.cam_x, hs["y"] * T - self.cam_y
             hw, hh = STR.size(hs["kind"])
             pygame.draw.rect(surf, C.AMBER, (hx - 3, hy - 3, hw * T + 6, hh * T + 6), 1)
-            refund = int(U.STRUCTURES[hs["kind"]]["cost"][0] * 0.5)
+            refund = int(sim.structure_cost(self.state, hs["kind"])[0] * 0.5)
             ui.text(surf, f"[X] DEMOLISH (+{refund:,} cr)", (hx + hw * T / 2, hy + hh * T + 10), 12, C.AMBER,
                     anchor="center", bold=True)
         # palette
@@ -1066,7 +1141,7 @@ class MiningScene(Scene):
                     bold=True)
             ui.text(surf, f"{sim.structure_count(self.pd, k)}/{sp['max']}", (r.right - 8, r.y + 6), 12, C.GREY,
                     anchor="topright")
-            credits, mats = sp["cost"]
+            credits, mats = sim.structure_cost(self.state, k)
             ui.text(surf, f"{fmt_num(credits)} cr", (r.x + 8, r.y + 25), 12,
                     C.GOLD if self.state.credits >= credits else C.RED)
             mat_text = ", ".join(f"{n} {SHORT_ORE.get(m, m)}" for m, n in mats.items()) + " ingots"
@@ -1085,13 +1160,23 @@ class MiningScene(Scene):
         self.state.notify("THERMAL DETONATION! Pulse-cool [Q] when heat climbs.", C.RED, "alert")
         self.explode_at(rig.x, rig.y, 1.8, 0, env=False, destroy_ore=True)
         rig.heat = self.ambient() + 15
-        self.damage(self.st.max_hull * 0.35)
+        if self.st.has("u:thermal_cascade"):
+            self.floaters.add(rig.x, rig.y - 30, "CASCADE DAMPED", C.CYAN)
+        else:
+            self.damage(self.st.max_hull * 0.35)
         self.shake = 16
 
     def unload(self):
         rig = self.rig
         if not rig.cargo:
             return
+        st = self.st
+        self.free_service = st.has("u:overcharge") and rig.cargo_units >= st.cargo_slots
+        if st.has("u:pad_refund"):
+            fee = int(0.02 * sum(ORE_BY_KEY[k].value * n for k, n in rig.cargo.items()))
+            if fee:
+                self.state.add_credits(fee)
+                self.floaters.add(rig.x, rig.y - 46, f"SPOTTER'S FEE +{fee} cr", C.GOLD, 1.6, 13)
         units = 0
         cores = 0
         depot = self.pd["depot"]
@@ -1108,11 +1193,15 @@ class MiningScene(Scene):
             self.floaters.add(rig.x, rig.y - 30, f"UNLOADED {units}", C.CRT, 1.6, 16)
         if cores:
             self.state.gain_insight(cores, "data cores decoded")
+            if st.has("u:lucky_core"):
+                self.state.add_credits(150 * cores)
 
     def service(self, dt):
         rig = self.rig
         st = self.st
-        tier_k = 1 + 0.4 * (self.planet.tier - 1)
+        tier_k = (1 + 0.4 * (self.planet.tier - 1)) * max(0.0, 1 - st["pad_discount"])
+        if self.free_service:
+            tier_k = 0.0
         cost = 0.0
         if rig.hull < st.max_hull:
             amt = min(st.max_hull - rig.hull, 80 * dt)
@@ -1192,6 +1281,8 @@ class MiningScene(Scene):
             hit_rig = self.rig.rect().collidepoint(m[0], m[1]) and not self.rig.dead
             if tr.solid(tx, ty) or hit_rig or m[1] > tr.h * T:
                 self.explode_at(m[0], m[1], 1.4, 16, env=True, destroy_ore=False)
+                if self.st.has("u:meteor_harvest") and math.hypot(m[0] - self.rig.x, m[1] - self.rig.y) < 4 * T:
+                    self.collect(self.rng.choice(("iron", "silicon", "titanium")), 1, m[0], m[1])
                 continue
             alive.append(m)
         self.meteors = alive
@@ -1504,9 +1595,9 @@ class MiningScene(Scene):
              lerp_color((90, 170, 255), (255, 70, 40), max(0.0, rig.heat / st.max_heat)),
              f"{int(rig.heat)}C/{int(st.max_heat)}", (0.8 * st.max_heat + 60) / (st.max_heat + 60)),
             ("CARGO", rig.cargo_units / max(1, st.cargo_slots), C.CYAN, f"{rig.cargo_units}/{st.cargo_slots}", None),
-            ("WEIGHT", max(0.0, rig.cargo_weight) / max(1.0, st.weight_limit),
-             C.RED if rig.cargo_weight > st.weight_limit else (180, 140, 255),
-             f"{rig.cargo_weight:.0f}/{st.weight_limit:.0f}t", None),
+            ("WEIGHT", max(0.0, self.cargo_weight()) / max(1.0, st.weight_limit),
+             C.RED if self.cargo_weight() > st.weight_limit else (180, 140, 255),
+             f"{self.cargo_weight():.0f}/{st.weight_limit:.0f}t", None),
         ]
         for i, (label, frac, col, val, marker) in enumerate(rows):
             y = panel.y + 12 + i * 27
@@ -1541,7 +1632,7 @@ class MiningScene(Scene):
             banners.append(("RADIATION", C.RED))
         if rig.heat > st.max_heat * 0.8:
             banners.append(("HEAT CRITICAL - [Q] PULSE COOL", C.RED))
-        if rig.cargo_weight > st.weight_limit:
+        if self.cargo_weight() > st.weight_limit:
             banners.append(("OVERWEIGHT - [J] JETTISON", C.RED))
         if rig.energy <= 0:
             banners.append(("ENERGY DEPLETED - [ESC] EMERGENCY RECALL", C.RED))
@@ -1711,7 +1802,7 @@ class MiningScene(Scene):
             self.paused = False
         st = self.st
         free = st.has("free_recall")
-        cost = 0 if free else 120 * self.planet.tier
+        cost = 0 if free else int(120 * self.planet.tier * max(0.0, 1 - st["recall_discount"]))
         label = "EMERGENCY RECALL" + ("" if free else f"  (-{cost} cr, -30% cargo)")
         if not self.recall_confirm:
             if ui.button(surf, (bx, by + 54, bw, 40), label, color=C.AMBER, size=13, enabled=not self.rig.dead):

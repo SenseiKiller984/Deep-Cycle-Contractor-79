@@ -39,6 +39,7 @@ def _new_ship(index):
 class GameState:
     def __init__(self, seed=None):
         self.version = C.SAVE_VERSION
+        self.slot = 1
         self.seed = seed if seed is not None else random.randrange(1, 2 ** 31)
         self.cycle = 1
         self.credits = 1500.0
@@ -201,7 +202,8 @@ class GameState:
     # ------------------------------------------------------------------------------
     def to_dict(self) -> dict:
         return {
-            "version": self.version, "seed": self.seed, "cycle": self.cycle, "credits": self.credits,
+            "version": self.version, "slot": self.slot, "seed": self.seed, "cycle": self.cycle,
+            "credits": self.credits,
             "insight": self.insight, "insight_progress": self.insight_progress, "cores": self.cores,
             "allocated": sorted(self.allocated), "meta": sorted(self.meta), "relics": list(self.relics),
             "upgrades": dict(self.upgrades), "gear": sorted(self.gear), "fleet": self.fleet,
@@ -264,17 +266,36 @@ class GameState:
         return s
 
     def save(self):
-        paths.write_json_atomic(paths.save_path(), self.to_dict())
+        paths.write_json_atomic(paths.save_path(self.slot), self.to_dict())
 
     @staticmethod
-    def load():
-        data = paths.read_json(paths.save_path())
+    def load(slot=1):
+        data = paths.read_json(paths.save_path(slot))
         if not data:
             return None
         try:
-            return GameState.from_dict(data)
+            state = GameState.from_dict(data)
         except Exception:
             return None
+        state.slot = slot
+        return state
+
+
+def slot_summary(slot):
+    """Light-weight description of a save slot for menus (None = empty)."""
+    path = paths.save_path(slot)
+    if not path.exists():
+        return None
+    data = paths.read_json(path)
+    if not isinstance(data, dict):
+        return {"corrupt": True}
+    from .data.planets import PLANET_BY_KEY
+    planet = PLANET_BY_KEY.get(data.get("last_planet"), None)
+    return {"corrupt": False, "cycle": int(data.get("cycle", 1)), "credits": float(data.get("credits", 0)),
+            "insight": int(data.get("insight", 0)), "play_time": float(data.get("play_time", 0)),
+            "recovery": 20.0 * len(data.get("completed_projects", [])),
+            "nodes": len(data.get("allocated", [])), "planet": planet.name if planet else "Luna",
+            "logs": len((data.get("lore") or {}).get("found", [])), "saved_at": data.get("saved_at")}
 
 
 def _migrate_structures(pd):
@@ -296,6 +317,7 @@ def new_game(previous: "GameState" = None) -> GameState:
     s = GameState()
     if previous is None:
         return s
+    s.slot = previous.slot
     s.cycle = previous.cycle + 1
     s.allocated = set(previous.allocated)
     s.meta = set(previous.meta)
@@ -310,8 +332,8 @@ def new_game(previous: "GameState" = None) -> GameState:
     s.lore = {k: list(v) for k, v in previous.lore.items()}
     st = s.stats()
     s.credits = 1500 + st["start_credits"]
-    if "meta:bank" in st.flags:
-        s.credits += previous.credits * 0.10
+    keep = 0.25 if "meta:bank2" in st.flags else (0.10 if "meta:bank" in st.flags else 0.0)
+    s.credits += previous.credits * keep
     extra_ships = int("meta:ship" in st.flags) + int("meta:ship2" in st.flags)
     for i in range(extra_ships):
         s.fleet["ships"].append(_new_ship(len(s.fleet["ships"])))
@@ -333,5 +355,32 @@ def new_game(previous: "GameState" = None) -> GameState:
     if "meta:veteran" in st.flags:
         for k in s.upgrades:
             s.upgrades[k] = 1
+    apply_meta_assets(s, st.flags)
     s.invalidate()
     return s
+
+
+def apply_meta_assets(s, flags):
+    """Starting assets granted by Meta-Constellation perks (idempotent)."""
+    flags = set(flags)
+    if "meta:insight5" in flags:
+        s.insight += 5
+    if "meta:xenoroute" in flags:
+        s.planets["xeno7"]["unlocked"] = True
+    if "meta:magroute" in flags:
+        s.planets["magnetar"]["unlocked"] = True
+    if "meta:fleetkit" in flags:
+        s.fleet["bay"] = max(s.fleet["bay"], 1)
+        s.fleet["shield"] = max(s.fleet["shield"], 1)
+    luna = s.planets["luna"].setdefault("structures", [])
+    for flag, kind in (("meta:battery", "battery"), ("meta:refinery", "refinery")):
+        if flag in flags and not any(st.get("kind") == kind for st in luna):
+            luna.append({"kind": kind, "x": None})
+    if "meta:veteran2" in flags:
+        for k in ("drill", "thrusters"):
+            s.upgrades[k] = max(s.upgrades[k], 2)
+    if "meta:starterkit" in flags:
+        s.gear.update({"scanner", "percussion"})
+    if "meta:gearkit" in flags:
+        s.gear.update({"thermal", "pressure"})
+    s.invalidate()

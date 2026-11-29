@@ -38,6 +38,7 @@ def run_smoke(shot_dir=None) -> int:
     from .world.terrain import ARCHIVE, ORE0, PAD_HALF, SKY_ROWS
     from .data.ores import ORE_INDEX
     from .skilltree import get_tree
+    from .scenes.title import TitleScene
     from .state import GameState, new_game
 
     if shot_dir:
@@ -70,6 +71,10 @@ def run_smoke(shot_dir=None) -> int:
     def script():
         yield from wait(20)
         shot("01_title")
+        app.scene.mode = "slots"
+        yield from wait(3)
+        shot("01b_save_slots")
+        app.scene.mode = "main"
         app.start(new_game())
         yield from wait(5)
         check(isinstance(app.scene, MiningScene), "new game starts on Luna")
@@ -127,7 +132,17 @@ def run_smoke(shot_dir=None) -> int:
             for step in path:
                 cs.try_allocate(step)
         check(all(n.id in s.allocated for n in tree.nodes if n.kind == "keystone"), "all keystones allocated")
-        cs.zoom = 0.3
+        for nid in [n.id for n in tree.nodes if n.kind == "unique"]:
+            for step in _path(tree, s.allocated, nid):
+                cs.try_allocate(step)
+        check(sum(1 for n in tree.nodes if n.kind == "unique" and n.id in s.allocated) == 150,
+              "all 150 unique Outer Expanse nodes allocatable")
+        cs.zoom = 1.0
+        cs.cam_x, cs.cam_y = 60, 1460
+        yield from wait(3)
+        shot("20b_outer_expanse")
+        cs.cam_x = cs.cam_y = 0
+        cs.zoom = 0.21
         yield from wait(3)
         shot("20_constellation_overview")
         cs.zoom = 1.2
@@ -141,7 +156,7 @@ def run_smoke(shot_dir=None) -> int:
         app.pop()
         yield from wait(3)
         # meta constellation
-        s.cores += 80
+        s.cores += 200
         app.push(ConstellationScene(app, meta=True))
         yield from wait(2)
         ms = app.scene
@@ -306,6 +321,13 @@ def run_smoke(shot_dir=None) -> int:
         yield from wait(240)
         shot("49_mars_outpost")
         check(s.totals["outpost_refined"] > 0, "outpost refinery smelts on-site")
+        # unique mechanic in the real scene: First Strike Doctrine (+3 on the first vein)
+        ore_before = s.totals["ore"]
+        tx, ty = m.rig.tile()
+        m.first_strike = True
+        tr.set(tx + 2, ty + 1, ORE0 + ORE_INDEX["iron"])
+        m.break_tile(tx + 2, ty + 1)
+        check(s.totals["ore"] - ore_before >= 4, "unique node mechanic fires in the mining scene")
         # archive cache in the ground
         before = len(s.lore["found"])
         tx, ty = m.rig.tile()
@@ -348,6 +370,19 @@ def run_smoke(shot_dir=None) -> int:
         app.switch(MiningScene(app, "luna"))
         yield from wait(30)
         shot("60_cycle2_luna")
+        # --- save slots: a fresh contractor in slot 2 leaves slot 1 untouched ----------------------
+        app.save_game()
+        app.switch(TitleScene(app))
+        yield from wait(3)
+        title = app.scene
+        title.mode = "slots"
+        title.refresh_slots()
+        yield from wait(3)
+        shot("61_save_slots_used")
+        title.new_game(2)
+        yield from wait(5)
+        check(app.state.slot == 2 and GameState.load(2).cycle == 1 and GameState.load(1).cycle == 2,
+              "save slots are independent")
 
     app.script = script()
     code = 0

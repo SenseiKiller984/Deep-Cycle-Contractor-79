@@ -25,8 +25,32 @@ def data_dir() -> Path:
     return path
 
 
-def save_path() -> Path:
+SLOTS = (1, 2, 3)
+
+
+def save_path(slot: int = 1) -> Path:
+    return data_dir() / f"save{int(slot)}.json"
+
+
+def legacy_save_path() -> Path:
+    """Single save file used before save slots existed."""
     return data_dir() / "save.json"
+
+
+def migrate_legacy_save() -> None:
+    legacy, first = legacy_save_path(), save_path(1)
+    if legacy.exists() and not first.exists():
+        try:
+            os.replace(legacy, first)
+        except OSError:
+            pass
+
+
+def delete_save(slot: int) -> None:
+    try:
+        save_path(slot).unlink()
+    except FileNotFoundError:
+        pass
 
 
 def settings_path() -> Path:
@@ -56,6 +80,7 @@ DEFAULT_SETTINGS = {
     "fullscreen": False,
     "screen_shake": True,
     "crt_effect": True,
+    "last_slot": 1,
 }
 
 
