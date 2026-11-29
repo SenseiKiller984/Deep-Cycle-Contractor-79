@@ -8,63 +8,69 @@ RIG_UPGRADES = {
     "drill": {
         "name": "Drill Assembly",
         "levels": ["Rotary Bit Mk.I", "Carbide Auger Mk.II", "Plasma Lance Mk.III", "Laser Splitter Mk.IV",
-                   "Resonant Bore Mk.V", "Singularity Drill Mk.VI"],
-        "values": [1.0, 1.45, 2.0, 2.8, 3.8, 5.2],
+                   "Resonant Bore Mk.V", "Singularity Drill Mk.VI", "Prism Lance Mk.VII", "Crown Auger Mk.VIII"],
+        "values": [1.0, 1.45, 2.0, 2.8, 3.8, 5.2, 7.0, 9.6],
         "unit": "x drill power",
         "costs": [None, (700, {"iron": 6}), (3200, {"iron": 10, "titanium": 8}),
                   (11000, {"titanium": 14, "pyro": 12}), (38000, {"graviton": 12, "cryo": 10}),
-                  (120000, {"chrono": 10, "neutronium": 3})],
+                  (120000, {"chrono": 10, "neutronium": 3}),
+                  (450000, {"prism": 25, "spark": 15}), (4000000, {"skyiron": 60, "sunstone": 10})],
     },
     "hull": {
         "name": "Hull Plating",
         "levels": ["Sheet Steel", "Ferrite Ribbing", "Titanium-V Shell", "Pyro-Ceramic Armour",
-                   "Graviton Lattice", "Neutronium Weave"],
-        "values": [100, 150, 220, 320, 460, 660],
+                   "Graviton Lattice", "Neutronium Weave", "Living Lattice Hull", "Crownsteel Bulwark"],
+        "values": [100, 150, 220, 320, 460, 660, 900, 1250],
         "unit": "hull",
         "costs": [None, (500, {"iron": 5}), (2400, {"titanium": 8}), (9000, {"titanium": 12, "pyro": 8}),
-                  (30000, {"graviton": 10, "biomerc": 4}), (100000, {"neutronium": 2, "darkmatter": 6})],
+                  (30000, {"graviton": 10, "biomerc": 4}), (100000, {"neutronium": 2, "darkmatter": 6}),
+                  (400000, {"jade": 20, "repulsite": 10}), (3500000, {"skyiron": 50, "choir": 10})],
     },
     "energy": {
         "name": "Energy Cells",
         "levels": ["Lead-Acid Stack", "Silicon Cells", "Fusion Micro-Cell", "Bio-Mercurite Battery",
-                   "Aether Capacitor", "Zero-Point Core"],
-        "values": [100, 150, 220, 320, 460, 660],
+                   "Aether Capacitor", "Zero-Point Core", "Lift-Cell Bank", "Solar Heart Core"],
+        "values": [100, 150, 220, 320, 460, 660, 900, 1250],
         "unit": "energy",
         "costs": [None, (450, {"silicon": 6}), (2200, {"silicon": 10, "iron": 6}), (8500, {"biomerc": 3, "pyro": 8}),
-                  (28000, {"cryo": 8, "biomerc": 6}), (95000, {"darkmatter": 6, "chrono": 6})],
+                  (28000, {"cryo": 8, "biomerc": 6}), (95000, {"darkmatter": 6, "chrono": 6}),
+                  (380000, {"levitite": 10, "bloom": 20}), (3500000, {"glasssalt": 60, "sunstone": 8})],
     },
     "cargo": {
         "name": "Cargo Bay",
         "levels": ["Skid Hopper", "Riveted Bins", "Compression Hold", "Sorting Hold", "Graviton Hold",
-                   "Pocket-Space Hold"],
-        "values": [12, 18, 26, 36, 50, 70],
+                   "Pocket-Space Hold", "Levitite Hold", "Umbral Pocket Hold"],
+        "values": [12, 18, 26, 36, 50, 70, 95, 130],
         "unit": "slots",
         "costs": [None, (400, {"iron": 4}), (1900, {"iron": 8, "silicon": 6}), (7500, {"titanium": 10}),
-                  (26000, {"graviton": 12}), (90000, {"graviton": 20, "chrono": 6})],
+                  (26000, {"graviton": 12}), (90000, {"graviton": 20, "chrono": 6}),
+                  (350000, {"levitite": 15}), (3000000, {"skyiron": 40, "umbral": 4})],
     },
     "thrusters": {
         "name": "Thrusters",
         "levels": ["Cold-Gas Jets", "Chemical Boosters", "Pyro Nozzles", "Ion Lifters", "Fusion Lifters",
-                   "Graviton Drive"],
-        "values": [1.0, 1.25, 1.55, 1.9, 2.35, 2.9],
+                   "Graviton Drive", "Repulsor Lifters", "Night-Glass Drive"],
+        "values": [1.0, 1.25, 1.55, 1.9, 2.35, 2.9, 3.6, 4.5],
         "unit": "x thrust",
         "costs": [None, (500, {"iron": 5}), (2600, {"pyro": 6}), (9500, {"pyro": 10, "titanium": 8}),
-                  (32000, {"cryo": 8, "graviton": 8}), (110000, {"graviton": 24, "neutronium": 2})],
+                  (32000, {"cryo": 8, "graviton": 8}), (110000, {"graviton": 24, "neutronium": 2}),
+                  (420000, {"repulsite": 15, "levitite": 10}), (3800000, {"glasssalt": 40, "nightglass": 4})],
     },
     "coolant": {
         "name": "Coolant System",
         "levels": ["Radiator Fins", "Water Loop", "Pulsed Laser Cooling", "Cryo Jacket", "Superconductor Loop",
-                   "Entropy Sink"],
-        "values": [1.0, 1.3, 1.7, 2.2, 2.8, 3.6],
+                   "Entropy Sink", "Bloom Radiators", "Phoenix Sink"],
+        "values": [1.0, 1.3, 1.7, 2.2, 2.8, 3.6, 4.5, 5.6],
         "unit": "x cooling",
         "costs": [None, (450, {"ice": 6}), (2000, {"ice": 10, "silicon": 6}), (8000, {"cryo": 2, "ice": 14}),
-                  (27000, {"cryo": 10}), (90000, {"cryo": 18, "darkmatter": 4})],
+                  (27000, {"cryo": 10}), (90000, {"cryo": 18, "darkmatter": 4}),
+                  (380000, {"bloom": 15, "jade": 10}), (3500000, {"glasssalt": 50, "phoenix": 3})],
     },
 }
 RIG_ORDER = ["drill", "hull", "energy", "cargo", "thrusters", "coolant"]
 
 # weight limit scales with the thruster level
-WEIGHT_LIMIT = [60, 90, 140, 230, 380, 640]
+WEIGHT_LIMIT = [60, 90, 140, 230, 380, 640, 1000, 1600]
 
 
 # --- Gear (one-off, some require a Constellation licence) ------------------------
@@ -89,9 +95,17 @@ GEAR = {
     "radiation": {"name": "Radiation Hardening Suite", "license": "lic:radiation",
                   "cost": (50000, {"cryo": 12, "titanium": 20}),
                   "desc": "Immune to Magnetar Core radiation."},
+    "acid_bit": {"name": "Acid-Lined Bit", "license": None, "cost": (250000, {"titanium": 30, "bloom": 10}),
+                 "desc": "Caustic Jade no longer eats the hull while drilled."},
+    "acid_canopy": {"name": "Acid Canopy", "license": None, "cost": (300000, {"jade": 15, "titanium": 20}),
+                    "desc": "Immune to acid rain on Cygnus worlds and beyond."},
+    "ion_shield": {"name": "Ion Shielding", "license": None, "cost": (220000, {"prism": 12, "silicon": 40}),
+                   "desc": "Ion storms no longer drain energy or blind scanners."},
+    "lattice_bit": {"name": "Concord Lattice Bit", "license": None, "cost": (6000000, {"skyiron": 80, "choir": 20}),
+                    "desc": "The only bit that bites Crownsteel at full speed."},
 }
 GEAR_ORDER = ["scanner", "percussion", "thermal", "anchor", "pressure", "preheater", "containment",
-              "phase_anchor", "radiation"]
+              "phase_anchor", "radiation", "ion_shield", "acid_bit", "acid_canopy", "lattice_bit"]
 
 
 # --- Fleet ----------------------------------------------------------------------
@@ -101,7 +115,10 @@ ENGINES = [
     {"name": "Fusion", "speed": 2.6, "fuel": 0.6, "license": "lic:fusion", "cost": (25000, {"pyro": 15, "ice": 20})},
     {"name": "Antimatter", "speed": 4.0, "fuel": 0.45, "license": "lic:antimatter",
      "cost": (90000, {"darkmatter": 6, "cryo": 10})},
+    {"name": "Fold", "speed": 7.0, "fuel": 0.35, "license": None,
+     "cost": (900000, {"levitite": 20, "prism": 20, "spark": 10})},
 ]
+FOLD_DRIVE = 4   # engine index required to fly freight in the Second Sky
 BAYS = [
     {"cap": 80, "cost": None},
     {"cap": 130, "cost": (1800, {"iron": 10})},
@@ -160,8 +177,11 @@ RELICS = {
     "black_box_78": ("Contractor 78's Black Box", {"rare_yield": 0.08, "hull": 0.10}),
     "varga_codex": ("Varga's Aether Codex", {"gate_stability": 0.15, "gate_entropy": -0.15}),
     "signal_key": ("SIGNAL-79 Handshake Key", {"insight_gain": 0.20, "contract_payout": 0.10}),
+    "jump_compass": ("Quist's Jump Compass", {"jump_discount": 0.15, "galaxy_richness": 0.08}),
+    "fold_lens": ("Contractor 31's Fold Lens", {"fold_drill": 0.15, "fold_hazard": -0.15}),
+    "concord_seal": ("Seal of the Concord", {"concord_price": 0.15, "xeno_price": 0.10}),
 }
-LORE_RELICS = {"black_box_78", "varga_codex", "signal_key"}
+LORE_RELICS = {"black_box_78", "varga_codex", "signal_key", "jump_compass", "fold_lens", "concord_seal"}
 
 # --- Earth megaprojects (each worth 20% Earth recovery) ---------------------------------
 MEGAPROJECTS = [

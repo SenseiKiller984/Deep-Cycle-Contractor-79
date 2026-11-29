@@ -2,10 +2,10 @@
 ### Aether & Alloy — Trans-Earth Extraction
 
 You are Contractor 79: a debt-laden, solitary industrial miner on a resource-starved future Earth.
-Drive a heavy mining rig through the strata of seven worlds, harvest exotic ores that fight back,
-haul them home by freighter, kinetic mass driver and finally Aether Gate, fulfil contracts for
-unseen factions, and grow a **1,289-node skill constellation** until Earth is rebuilt — then trigger
-an **Earth Rebirth** and do it all again, stronger.
+Drive a heavy mining rig through the strata of 35 worlds in eight galaxies and two universes, harvest
+exotic ores that fight back, haul them home by freighter, kinetic mass driver and finally Aether Gate,
+fulfil contracts for unseen factions, and grow a **1,789-node skill constellation** until Earth is
+rebuilt — then trigger an **Earth Rebirth** and do it all again, stronger.
 
 Runs on **Windows and Linux** (Python 3.10+ with [pygame-ce](https://pyga.me/)). All art and sound
 are generated procedurally at runtime, so there are no asset files.
@@ -66,7 +66,7 @@ deploy and quit.
 | **B** | Build mode: **1–4** pick a structure, click to place it on the surface, **X** (twice) to demolish, **B** / **Esc** / right-click to exit |
 | **Tab** | Active contracts · **H** field manual · **Esc** pause / emergency recall |
 | **Enter** (on the gold pad) | Uplink to the Earth Command terminal |
-| Terminal | **1–8** tabs · **C** constellation · **Esc** return to the rig |
+| Terminal | **1–9** tabs · **C** constellation · **Esc** return to the rig |
 | Constellation | Click to allocate · right-click to refund · drag / WASD to pan · wheel to zoom · **/** to search |
 
 ---
@@ -96,6 +96,26 @@ deploy and quit.
 | Exotic Dark Matter | 4 | **Void drain** — siphons rig energy while drilled. |
 | Neutronium-X | 5 | **Gravitational pull** — 50 t per unit; drags the rig in, and overweight locks your thrusters. |
 
+Each new galaxy brings its own ores:
+
+| Ore | Tier | Where | Mechanic |
+| --- | --- | --- | --- |
+| Prism Opal | 5 | Andromeda | **Prismatic split** — shatters into bonus fragments of other ores. |
+| Sparkstone | 5 | Andromeda | **Volatile** — fuses once exposed to open air and detonates 3 s later. Drill it first. |
+| Bloomcrystal | 6 | Cygnus | **Regrowth** — re-seeds into nearby rock, so you can harvest the seam again. |
+| Caustic Jade | 6 | Cygnus | **Corrosive** — eats the hull while you drill; fit an Acid-Lined Bit. |
+| Levitite | 7 | Magellan | **Levitation** — every unit in the hold loosens gravity's grip on the rig. |
+| Repulsite | 7 | Magellan | **Repulsion** — shoves the rig away; only an anchored rig (**E**) can bite into it. |
+| Sky-Iron, Glass Salt | 6 | Second Sky | The Concord's everyday metal; glass salt chills the rig. |
+| Choir Quartz | 7 | Second Sky | **Harmonic cascade** — break one crystal and the whole connected seam sings apart. |
+| Sunstone | 7 | Second Sky | **Solar bleed** — pours energy into the rig, and far more heat. |
+| Umbral Pearl | 8 | Second Sky | **Mimicry** — looks exactly like bare rock until scanned or lit up close. |
+| Night-Glass | 8 | Second Sky | **Void drain** — siphons rig energy while drilled. |
+| Phoenix Ash | 9 | Second Sky | **Extreme heat** — heat climbs twice as fast as Pyro-Silicate. |
+| Cinder Pearl | 9 | Second Sky | **Volatile** — exposed pearls detonate after 3 s. |
+| Crownsteel | 10 | Second Sky | **Lattice-hard** — only a Concord Lattice Bit cuts it. |
+| Starheart | 10 | Second Sky | **Gravitational pull** — 80 t per unit. |
+
 ### Field drones
 Drones you assign to a world (Logistics tab) ride in your rig's bay while you're deployed there. Whenever a
 revealed ore vein is exposed to open air — your tunnels, caves, the sky — a drone launches from the rig,
@@ -118,8 +138,9 @@ sites and saves, and work from anywhere once built:
 ### Lore: the archive
 Amber screens in megastructure ruins are **archive caches**. Drill one to recover a log, and ruin plating
 occasionally yields a data fragment. Calibrating relays for SIGNAL-79 unlocks its transmissions. The
-terminal's **ARCHIVE** tab holds 20 logs across three threads: *The Fate of Contractor 78*, *The Collapse*
-and *SIGNAL-79*. Text logs type out on the CRT. Encrypted audio records must be decrypted, then play back
+terminal's **ARCHIVE** tab holds 48 logs across six threads: *The Fate of Contractor 78*, *The Collapse*,
+*SIGNAL-79*, *The Long Jump* (one log on each world of Andromeda, Cygnus and Magellan), *The Second Sky*
+(who crossed the Fold before you) and *Voices of the Concord* (carried by Concord contracts). Text logs type out on the CRT. Encrypted audio records must be decrypted, then play back
 through a synthesised radio voice while the transcript appears. Completing a thread recovers a relic.
 
 ### Sound
@@ -135,13 +156,42 @@ Everything you hear is synthesised at runtime:
 Music volume is in Settings and the pause menu.
 
 ### Worlds
-Luna → Mars (dust storms, gas pockets) → Ceres Field (micro-meteors, near-zero gravity) →
+**Sol Reach:** Luna → Mars (dust storms, gas pockets) → Ceres Field (micro-meteors, near-zero gravity) →
 Europa (crushing pressure, deep cold) → Io (flowing lava, heat) → Xeno-7 (time-dilation storms,
 ancient ruins) → Magnetar Core (radiation, 1.5 g).
 
+The **STAR MAP** has a tab per galaxy. A galaxy opens with a **jump licence**, which you can buy once every
+world in the previous galaxy is licensed:
+
+| Galaxy | Jump licence | Worlds | Hazards |
+| --- | --- | --- | --- |
+| Andromeda Drift | 500,000 cr | Lumen's Rest, Halcyon Shard, Glasswind, Andros Prime | ion storms (energy drain, scanner offline), glass storms |
+| Cygnus Tangle | 1,500,000 cr | Verdance, Sporeholm, Tanglewood Deep, Cygnus Heart | acid rain (needs an Acid Canopy), darkness |
+| Magellan Wells | 3,000,000 cr | Wellspring, Tethys Anomaly, Driftwater, Magellan Abyss | gravity flux, radiation |
+
+### The Second Sky
+License all 19 worlds of the Prime universe and the seam at the bottom of the Magellan Abyss opens onto
+**the Second Sky**: a second universe with four galaxies of its own — the Aurelian Cluster, the Umbral
+Veil (8M cr), the Ember Spiral (15M cr) and the Hollow Crown (30M cr), 16 worlds in all. The Fold stays
+open through saves and Earth Rebirths.
+
+Progression there is much harder: rock is 30% harder, veins are 30% leaner, hazards deal 60% more damage, every
+world is tier 8–12, and freighters need **Fold Drives** (Workshop).
+
+Your new home port is **Aurelion**, homeworld of the Vaskari Concord. Every Second Sky depot has a route
+toggle in **LOGISTICS**:
+
+- **Concord (default):** a short haul to the **Concord Exchange** (the new **CONCORD** tab), where the
+  aliens pay their everyday local price.
+- **Earth:** freighters take **3.75× as long** (and burn 3.75× the fuel), but humans pay **3×** for goods
+  from another universe.
+
+Mass drivers and Aether Gates in the Second Sky always feed the Concord. Concord contracts pay out from
+the Exchange; Earth's Xeno-Materials Bureau posts delivery contracts at the Earth premium.
+
 ### Logistics evolution
 **Phase 1 — Freighters:** travel timers, fuel, mass-dependent return speed, re-entry burn and debris
-losses; upgrade drives (Chemical → Ion → Fusion → Antimatter), bays, heat shields, autopilot and turrets.
+losses; upgrade drives (Chemical → Ion → Fusion → Antimatter → Fold), bays, heat shields, autopilot and turrets.
 **Phase 2 — Kinetic mass drivers:** continuous zero-fuel launches from low-gravity worlds, with a miss chance.
 **Phase 3 — Aether Gates:** instant transfer whose throughput level trades against stability. Below
 60%, quantum decay destroys 10–50% of the transfer; below 15%, resonance shockwaves can knock a gate
@@ -177,10 +227,15 @@ Beyond the keystones lies **the Outer Expanse**: 500 more nodes, for **1,789 in 
 Six cross-branch **Paragons** link neighbouring branches at the frontier. The original 1,289 nodes are
 unchanged, so older saves keep their allocations.
 
-The **Meta-Constellation** now has 53 permanent upgrades, including:
+The **Meta-Constellation** now has 73 permanent upgrades, including:
 
-- Quantum Bank II, Core Resonance and Long Cycle (more Dark Matter Cores per rebirth);
+- Quantum Bank II, Core Resonance, Long Cycle and Fold Resonance (more Dark Matter Cores per rebirth);
 - licences for Xeno-7 and Magnetar Core at the start of each cycle;
+- Andromeda, Cygnus and Magellan star charts (start with the jump licences), the Second Sky Charter
+  (start with the Aurelian Cluster licensed) and Fold Drive Blueprints;
+- Acid-Proof, Storm-Chaser and Lattice legacies (start with the new galaxies' gear);
+- Cartographer's Guild, Long-Haul Pact, Concord Ambassador, Xeno Appraiser, Xeno-Geology, Fold Hardening,
+  Wider Galaxies and Drift, Verdant and Crown Futures;
 - prefab Battery Station and Outpost Refinery on Luna;
 - starting gear kits, Field Promotion, Broker's Favour and Earth Remembers.
 
@@ -199,13 +254,13 @@ deepcycle/
   app.py            window, main loop, scene stack, toasts, autosave, CLI
   sim.py            freighters, mass drivers, gates, drones, refinery, market, contracts, rebirth
   state.py          persistent game state, stat aggregation, save/load
-  skilltree.py      procedural 1,289-node constellation + meta-constellation
+  skilltree.py      procedural 1,789-node constellation + meta-constellation
   smoke.py          scripted playthrough used by CI on Windows and Linux
-  data/             ores, planets, workshop catalogue, relics, megaprojects
+  data/             ores, planets, galaxies, workshop catalogue, relics, megaprojects
   world/            terrain generation, procedural tile art, rig physics, particles
-  scenes/           title, mining (+ build mode), terminal (8 tabs), constellation
+  scenes/           title, mining (+ build mode), terminal (9 tabs), constellation
   assets.py         fonts + procedural audio: SFX, generative music, voice synth
   world/drones.py   field drones (BFS pathing, laser mining, depot runs)
   world/structures.py  outpost placement, foundations, sprites
-  data/lore.py      the 20 narrative logs
+  data/lore.py      the 48 narrative logs
 ```

@@ -28,7 +28,7 @@ class Stats:
 
 def _new_planet_state(key):
     return {"unlocked": key == "luna", "visited": False, "depot": {}, "driver_budget": 0.0, "gate": None,
-            "auto": True, "structures": [], "refine_budget": 0.0}
+            "auto": True, "structures": [], "refine_budget": 0.0, "route": "concord"}
 
 
 def _new_ship(index):
@@ -68,6 +68,9 @@ class GameState:
         self.sim_time = 0.0
         self.tutorial_seen = False
         self.lore = {"found": [], "read": [], "decrypted": []}
+        self.galaxies = {"sol"}          # galaxies with a jump licence this cycle
+        self.fold_open = False           # the Second Sky, once opened, stays open forever
+        self.concord = {"vault": {}, "ingots": {}}   # goods at the Vaskari Concord Exchange
         # runtime only
         self.field_planet = None   # planet whose drones are flying in the mining scene
         self.toasts = []
@@ -212,6 +215,7 @@ class GameState:
             "completed_projects": self.completed_projects, "market": self.market,
             "totals": dict(self.totals), "last_planet": self.last_planet, "play_time": self.play_time,
             "sim_time": self.sim_time, "tutorial_seen": self.tutorial_seen, "lore": self.lore,
+            "galaxies": sorted(self.galaxies), "fold_open": self.fold_open, "concord": self.concord,
             "saved_at": time.time(),
         }
 
@@ -228,7 +232,8 @@ class GameState:
         s.meta = set(d.get("meta", ["core"])) | {"core"}
         s.relics = [r for r in d.get("relics", []) if r in U.RELICS]
         for k in U.RIG_ORDER:
-            s.upgrades[k] = max(0, min(5, int(d.get("upgrades", {}).get(k, 0))))
+            top = len(U.RIG_UPGRADES[k]["levels"]) - 1
+            s.upgrades[k] = max(0, min(top, int(d.get("upgrades", {}).get(k, 0))))
         s.gear = {g for g in d.get("gear", []) if g in U.GEAR}
         fleet = d.get("fleet") or {}
         s.fleet.update({k: fleet[k] for k in ("engine", "bay", "shield", "autopilot", "turrets") if k in fleet})
@@ -259,6 +264,12 @@ class GameState:
         s.play_time = float(d.get("play_time", 0))
         s.sim_time = float(d.get("sim_time", 0))
         s.tutorial_seen = bool(d.get("tutorial_seen", False))
+        from .data.galaxies import GALAXY_BY_KEY
+        s.galaxies = {g for g in d.get("galaxies", ["sol"]) if g in GALAXY_BY_KEY} | {"sol"}
+        s.fold_open = bool(d.get("fold_open", False))
+        concord = d.get("concord") or {}
+        s.concord = {k: {o: int(n) for o, n in (concord.get(k) or {}).items() if o in ORE_BY_KEY and n > 0}
+                     for k in ("vault", "ingots")}
         lore = d.get("lore") or {}
         from .data.lore import LOG_BY_ID
         for k in s.lore:
@@ -330,6 +341,7 @@ def new_game(previous: "GameState" = None) -> GameState:
     s.play_time = previous.play_time
     s.tutorial_seen = True
     s.lore = {k: list(v) for k, v in previous.lore.items()}
+    s.fold_open = previous.fold_open
     st = s.stats()
     s.credits = 1500 + st["start_credits"]
     keep = 0.25 if "meta:bank2" in st.flags else (0.10 if "meta:bank" in st.flags else 0.0)
@@ -363,6 +375,21 @@ def new_game(previous: "GameState" = None) -> GameState:
 def apply_meta_assets(s, flags):
     """Starting assets granted by Meta-Constellation perks (idempotent)."""
     flags = set(flags)
+    for flag, galaxy in (("meta:gal_andromeda", "andromeda"), ("meta:gal_cygnus", "cygnus"),
+                         ("meta:gal_magellan", "magellan")):
+        if flag in flags:
+            s.galaxies.add(galaxy)
+    if "meta:folddrive" in flags:
+        s.fleet["engine"] = max(s.fleet["engine"], U.FOLD_DRIVE)
+    if "meta:acidkit" in flags:
+        s.gear.update({"acid_bit", "acid_canopy"})
+    if "meta:ionkit" in flags:
+        s.gear.add("ion_shield")
+    if "meta:latticekit" in flags:
+        s.gear.add("lattice_bit")
+    if "meta:aurelian" in flags and s.fold_open:
+        for p in ("kesh", "vey", "goldteeth", "ashenchoir"):
+            s.planets[p]["unlocked"] = True
     if "meta:insight5" in flags:
         s.insight += 5
     if "meta:xenoroute" in flags:

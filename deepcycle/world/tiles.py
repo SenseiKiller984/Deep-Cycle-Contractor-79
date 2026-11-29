@@ -230,6 +230,28 @@ class TileArt:
             for r, k in ((13, 0.7), (10, 0.45), (7, 0.25), (4, 0.1)):
                 pygame.draw.circle(s, scale_color(col, k + 0.3), (T // 2, T // 2), r)
             pygame.draw.circle(s, acc, (T // 2, T // 2), 13, 1)
+        elif style == "prism":
+            hues = [col, acc, (255, 220, 140), (140, 200, 255)]
+            for i in range(5):
+                cx, cy = rng.uniform(6, T - 6), rng.uniform(6, T - 6)
+                r = rng.uniform(4, 7)
+                a0 = rng.uniform(0, 6.28)
+                pts = [(cx + math.cos(a0 + k * 2.094) * r, cy + math.sin(a0 + k * 2.094) * r) for k in range(3)]
+                pygame.draw.polygon(s, hues[i % len(hues)], pts)
+                pygame.draw.polygon(s, (255, 255, 255), pts, 1)
+        elif style == "bloom":
+            for _ in range(2):
+                cx, cy = rng.uniform(9, T - 9), rng.uniform(9, T - 9)
+                for k in range(5):
+                    a = k * 1.2566 + rng.uniform(-0.2, 0.2)
+                    pygame.draw.ellipse(s, col, (cx + math.cos(a) * 4 - 3, cy + math.sin(a) * 4 - 3, 6, 6))
+                pygame.draw.circle(s, acc, (int(cx), int(cy)), 2)
+        elif style == "orb":
+            for _ in range(rng.randint(2, 3)):
+                cx, cy, r = rng.randrange(8, T - 8), rng.randrange(8, T - 8), rng.randint(4, 6)
+                pygame.draw.circle(s, scale_color(col, 0.6), (cx + 1, cy + 1), r)
+                pygame.draw.circle(s, col, (cx, cy), r)
+                pygame.draw.circle(s, acc, (cx - r // 3, cy - r // 3), max(1, r // 3))
         elif style == "core":
             pygame.draw.circle(s, scale_color(col, 0.5), (T // 2, T // 2), 12)
             pygame.draw.circle(s, col, (T // 2, T // 2), 9)

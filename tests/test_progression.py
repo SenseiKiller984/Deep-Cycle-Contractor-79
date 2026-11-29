@@ -19,7 +19,6 @@ from deepcycle import paths, sim, skilltree  # noqa: E402
 from deepcycle.data import upgrades as U  # noqa: E402
 from deepcycle.data.expanse import PARAGONS, UNIQUES  # noqa: E402
 from deepcycle.data.ores import ORE_BY_KEY  # noqa: E402
-from deepcycle.data.planets import PLANETS  # noqa: E402
 from deepcycle.state import GameState, new_game, slot_summary  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -222,11 +221,24 @@ def test_meta_perks_apply_on_rebirth():
 
 # --- star map ------------------------------------------------------------------------------------
 def test_star_map_planets_never_leave_the_map_panel():
+    from deepcycle.data.galaxies import GALAXIES, planets_in
     from deepcycle.scenes.terminal import MAIN, star_map_layout
     panel = pygame.Rect(MAIN.x, MAIN.y + 14, 640, MAIN.h - 14)
-    for t in range(0, 6000, 7):
-        for i, p in enumerate(PLANETS):
-            sun, (x, y), _, _ = star_map_layout(i, t / 3.0, panel)
-            size = 8 + p.tier * 3
-            assert panel.contains(pygame.Rect(x - size - 6, y - size - 6, size * 2 + 12, size * 2 + 12))
-            assert x > sun[0]
+    area = pygame.Rect(panel.x + 4, panel.y + 48, panel.w - 8, panel.h - 52)
+    orbit = pygame.Rect(area.x, area.y, area.w, area.h - 36)   # bottom strip holds the universe toggle
+    for g in GALAXIES:
+        worlds = planets_in(g["key"])
+        assert worlds
+        for t in range(0, 6000, 7):
+            spots = []
+            for i, p in enumerate(worlds):
+                sun, (x, y), _, _ = star_map_layout(i, t / 3.0, orbit, len(worlds))
+                size = 8 + (i + 1) * 3
+                assert orbit.contains(pygame.Rect(x - size - 6, y - size - 6, size * 2 + 12, size * 2 + 12))
+                assert x > sun[0]
+                spots.append((x, y))
+            # worlds never sit on top of each other (or on the star)
+            for a in range(len(spots)):
+                assert math.hypot(spots[a][0] - sun[0], spots[a][1] - sun[1]) > 40
+                for b in range(a + 1, len(spots)):
+                    assert math.hypot(spots[a][0] - spots[b][0], spots[a][1] - spots[b][1]) > 40

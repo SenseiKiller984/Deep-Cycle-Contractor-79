@@ -46,11 +46,19 @@ def licensed_state():
 # --- narrative logs ---------------------------------------------------------------------------
 def test_lore_integrity():
     ids = [log["id"] for log in LOGS]
-    assert len(ids) == len(set(ids)) == 20
+    assert len(ids) == len(set(ids)) == 48
+    from deepcycle.assets import SPEAKERS
     for log in LOGS:
-        assert log["planet"] in PLANET_BY_KEY or log["planet"] == "relay"
+        assert log["planet"] in PLANET_BY_KEY or log["planet"] in ("relay", "concord")
         assert log["thread"] in THREADS and log["kind"] in ("text", "audio")
         assert len(log["body"]) > 120
+        assert log["speaker"] in SPEAKERS or log["kind"] == "text", log["id"]
+    # one Long Jump log on every new Prime world; Second Sky logs only on Second Sky worlds
+    prime_new = [p.key for p in PLANETS if p.galaxy in ("andromeda", "cygnus", "magellan")]
+    assert sorted(log["planet"] for log in logs_for("longjump")) == sorted(prime_new)
+    assert all(PLANET_BY_KEY[log["planet"]].galaxy in ("aurelian", "umbral", "ember", "crown")
+               for log in logs_for("secondsky"))
+    assert all(log["planet"] == "concord" for log in logs_for("concord"))
     for th in THREADS.values():
         assert th["reward"] in U.RELICS and th["reward"] in U.LORE_RELICS
     # SIGNAL-79's "Coordinates" log promises a cache count per world - keep it truthful
@@ -69,7 +77,7 @@ def test_recover_logs_and_thread_reward():
         assert sim.recover_log(s, "mars") is not None
     assert sim.recover_log(s, "mars") is None
     assert "black_box_78" not in s.relics
-    for where in [p.key for p in PLANETS] + ["relay"]:
+    for where in [p.key for p in PLANETS] + ["relay", "concord"]:
         while sim.recover_log(s, where):
             pass
     for thread, th in THREADS.items():

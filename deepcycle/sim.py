@@ -10,7 +10,8 @@ from . import config as C
 from .data import upgrades as U
 from .data.ores import INGOT_MULT, ORE_BY_KEY, ORE_INDEX, ORES
 from .data.lore import LOG_BY_ID, LOGS, THREADS
-from .data.planets import PLANETS, PLANET_BY_KEY, mass_driver_allowed
+from .data.galaxies import EARTH_ROUTE_MULT, EARTH_XENO_PRICE, GALAXY_BY_KEY, planets_in, previous_galaxy
+from .data.planets import PLANETS, PLANET_BY_KEY, mass_driver_allowed, universe_of
 from .state import _new_ship, new_game
 
 FACTIONS = {
@@ -19,10 +20,17 @@ FACTIONS = {
     "ferrosynd": ("Ferro-Synd Black Market", C.RED),
     "signal": ("SIGNAL-79 // unidentified AI", C.CYAN),
     "academy": ("Deep-Core Survey Academy", C.GREEN),
+    "lumen": ("Lumen Collective // Andromeda", (230, 180, 255)),
+    "verdant": ("Cygnus Verdant Guild", (120, 230, 140)),
+    "anomaly": ("Magellan Anomaly Institute", (140, 190, 255)),
+    "concord": ("Vaskari Concord // Aurelion", (90, 230, 190)),
+    "xenobureau": ("Earth Xeno-Materials Bureau", (255, 200, 120)),
 }
 
-DELIVERY_QTY = {1: (14, 34), 2: (10, 22), 3: (6, 13), 4: (4, 9), 5: (1, 3)}
-HARVEST_QTY = {1: (8, 16), 2: (6, 12), 3: (4, 8), 4: (3, 6), 5: (1, 2)}
+DELIVERY_QTY = {1: (14, 34), 2: (10, 22), 3: (6, 13), 4: (4, 9), 5: (1, 3), 6: (3, 6), 7: (2, 5), 8: (2, 4),
+                9: (1, 3), 10: (1, 2)}
+HARVEST_QTY = {1: (8, 16), 2: (6, 12), 3: (4, 8), 4: (3, 6), 5: (1, 2), 6: (2, 4), 7: (2, 3), 8: (1, 3),
+               9: (1, 2), 10: (1, 2)}
 BOARD_SIZE = 5
 BOARD_REFRESH = 120.0
 
@@ -90,11 +98,29 @@ def _add(store, key, n):
     store[key] = store.get(key, 0) + n
 
 
-def deliver_home(state, k, n):
-    if is_ingot_key(k):
-        _add(state.ingots, base_key(k), n)
+def is_fold(planet_key):
+    return universe_of(planet_key) == "fold"
+
+
+def freight_dest(state, planet_key):
+    """Where freighters from this world deliver: Earth, or the Concord Exchange on Aurelion."""
+    if not is_fold(planet_key):
+        return "earth"
+    return "earth" if state.planets[planet_key].get("route") == "earth" else "concord"
+
+
+def route_mult(state, planet_key, dest=None):
+    """Fold -> Earth freight takes 3.75x as long (and burns 3.75x the fuel) as Fold -> Concord."""
+    dest = dest or freight_dest(state, planet_key)
+    return EARTH_ROUTE_MULT if is_fold(planet_key) and dest == "earth" else 1.0
+
+
+def deliver_home(state, k, n, dest="earth"):
+    if dest == "concord":
+        store = state.concord["ingots"] if is_ingot_key(k) else state.concord["vault"]
     else:
-        _add(state.vault, k, n)
+        store = state.ingots if is_ingot_key(k) else state.vault
+    _add(store, base_key(k), n)
 
 
 def _best_unit(depot):
@@ -116,12 +142,14 @@ def _best_unit(depot):
 def fuel_cost(state, planet_key) -> int:
     p = PLANET_BY_KEY[planet_key]
     st = state.stats()
-    return int(round(p.travel * 2.0 * st.ship_fuel * max(0.2, 1 + st[f"fuel@{planet_key}"])))
+    return int(round(p.travel * 2.0 * st.ship_fuel * max(0.2, 1 + st[f"fuel@{planet_key}"])
+                     * route_mult(state, planet_key)))
 
 
 def route_speed(state, planet_key):
     st = state.stats()
-    return st.ship_speed * (1 + st[f"speed@{planet_key}"])
+    fold = st["fold_speed"] if is_fold(planet_key) else 0.0
+    return st.ship_speed * (1 + st[f"speed@{planet_key}"] + fold)
 
 
 def ship_capacity(state) -> float:
@@ -138,14 +166,17 @@ def dispatch(state, ship_index, planet_key):
         return False, "Freighter is busy"
     if not state.planets[planet_key]["unlocked"]:
         return False, "Route not licensed"
+    if is_fold(planet_key) and state.fleet["engine"] < U.FOLD_DRIVE:
+        return False, "Second Sky freight needs Fold Drives (Workshop)"
     cost = fuel_cost(state, planet_key)
     if state.credits < cost:
         return False, f"Need {cost} cr for fuel"
     state.credits -= cost
-    st = state.stats()
-    t = PLANET_BY_KEY[planet_key].travel / route_speed(state, planet_key)
-    ship.update(state="outbound", planet=planet_key, t=t, total=t, cargo={})
-    return True, f"{ship['name']} launched for {PLANET_BY_KEY[planet_key].name} (-{cost} cr fuel)"
+    dest = freight_dest(state, planet_key)
+    t = PLANET_BY_KEY[planet_key].travel / route_speed(state, planet_key) * route_mult(state, planet_key, dest)
+    ship.update(state="outbound", planet=planet_key, t=t, total=t, cargo={}, dest=dest)
+    where = " (Earth run)" if is_fold(planet_key) and dest == "earth" else ""
+    return True, f"{ship['name']} launched for {PLANET_BY_KEY[planet_key].name}{where} (-{cost} cr fuel)"
 
 
 def first_idle_ship(state):
@@ -185,7 +216,7 @@ def _tick_fleet(state, st, dt):
                 cap = ship_capacity(state)
                 cargo, weight = _load_cargo(depot, cap)
                 ship["cargo"] = cargo
-                base = p.travel / route_speed(state, p.key)
+                base = p.travel / route_speed(state, p.key) * route_mult(state, p.key, ship.get("dest", "earth"))
                 load = weight / max(1.0, st.ship_cap)
                 if st.has("ks:massslip") and load > 1.0:
                     t = base / 1.5
@@ -221,6 +252,8 @@ def _autopilot_target(state):
         pd = state.planets[p.key]
         if not pd["unlocked"] or not pd.get("auto", True) or not pd["depot"]:
             continue
+        if is_fold(p.key) and state.fleet["engine"] < U.FOLD_DRIVE:
+            continue
         if pd.get("gate") and pd["gate"].get("level", 0) > 0:
             continue  # the gate handles it
         w = depot_weight(pd["depot"]) - inbound.get(p.key, 0) * cap
@@ -252,13 +285,15 @@ def _ship_arrive(state, st, ship):
             lost += gone
         if lost and "debris strike" not in notes:
             notes.append("re-entry burn")
+    dest = ship.get("dest", "earth")
     for key, n in cargo.items():
-        deliver_home(state, key, n)
+        deliver_home(state, key, n, dest)
     state.totals["shipped"] += units - lost
-    ship.update(state="idle", planet=None, t=0.0, total=0.0, cargo={})
+    ship.update(state="idle", planet=None, t=0.0, total=0.0, cargo={}, dest="earth")
     if units:
         extra = f"  [-{lost} {', '.join(notes)}]" if lost else ""
-        state.notify(f"{ship['name']} landed: {units - lost} units from {p.name}{extra}",
+        hub = " at the Concord Exchange" if dest == "concord" else ""
+        state.notify(f"{ship['name']} landed{hub}: {units - lost} units from {p.name}{extra}",
                      C.AMBER if lost else C.CRT, "unload")
     else:
         state.notify(f"{ship['name']} returned empty from {p.name}", C.GREY)
@@ -381,7 +416,7 @@ def _tick_drivers(state, st, dt):
             if state.rng.random() < miss:
                 state.totals["driver_misses"] += 1
             else:
-                deliver_home(state, k, 1)
+                deliver_home(state, k, 1, "concord" if is_fold(key) else "earth")
                 state.totals["shipped"] += 1
 
 
@@ -415,12 +450,13 @@ def _tick_gates(state, st, dt):
             if state.rng.random() < decay:
                 state.totals["quantum_decay"] += 1
                 continue
+            dest = "concord" if is_fold(key) else "earth"
             if is_ingot_key(k):
-                deliver_home(state, k, 1)
+                deliver_home(state, k, 1, dest)
             else:
                 refined = ORE_BY_KEY[k].ingot and (
                     st.has("ks:fusiontransit") or (st.has("alchemical_teleport") and state.rng.random() < 0.15))
-                _add(state.ingots if refined else state.vault, k, 1)
+                deliver_home(state, k + (":i" if refined else ""), 1, dest)
             state.totals["shipped"] += 1
         if gate["stability"] < 15 and state.rng.random() < 0.06 * dt:
             gate["offline"] = 30.0
@@ -634,7 +670,38 @@ def price(state, key, refined=False):
     fluct = 1 + 0.12 * math.sin(state.sim_time / 70.0 + phase)
     sat = state.market["sat"].get(key + (":i" if refined else ""), 1.0)
     base *= 1 + st[f"value@{key}"] + (st[f"ingot@{key}"] if refined else 0.0)
+    if o.universe == "fold":
+        base *= EARTH_XENO_PRICE * (1 + st["xeno_price"])
     return base * (1 + st["market_price"]) * fluct * sat
+
+
+def concord_price(state, key, refined=False):
+    """What the Vaskari pay on Aurelion: the local, everyday price (a third of Earth's)."""
+    o = ORE_BY_KEY[key]
+    st = state.stats()
+    base = o.value * (1 + 0.1 * (state.cycle - 1))
+    if refined:
+        base *= INGOT_MULT * (1 + st["ingot_value"])
+    fluct = 1 + 0.08 * math.sin(state.sim_time / 55.0 + ORE_INDEX[key] * 2.3 + (0.7 if refined else 0.0))
+    sat = state.market.setdefault("concord_sat", {}).get(key + (":i" if refined else ""), 1.0)
+    return base * (1 + st["concord_price"]) * fluct * sat
+
+
+def sell_concord(state, key, n, refined=False):
+    store = state.concord["ingots" if refined else "vault"]
+    n = min(int(n), store.get(key, 0))
+    if n <= 0:
+        return 0
+    total = 0.0
+    skey = key + (":i" if refined else "")
+    sat = state.market.setdefault("concord_sat", {})
+    for _ in range(n):
+        total += concord_price(state, key, refined)
+        sat[skey] = max(0.5, sat.get(skey, 1.0) - 0.003)
+    _take(store, key, n)
+    state.add_credits(total)
+    state.totals["concord_sold"] += n
+    return total
 
 
 def sell(state, key, n, refined=False):
@@ -655,11 +722,12 @@ def sell(state, key, n, refined=False):
 
 
 def _tick_market(state, dt):
-    sat = state.market["sat"]
-    for k in list(sat):
-        sat[k] = min(1.0, sat[k] + 0.006 * dt * (2.0 if state.stats().has("u:market_whisper") else 1.0))
-        if sat[k] >= 1.0:
-            del sat[k]
+    rate = 0.006 * dt * (2.0 if state.stats().has("u:market_whisper") else 1.0)
+    for sat in (state.market["sat"], state.market.setdefault("concord_sat", {})):
+        for k in list(sat):
+            sat[k] = min(1.0, sat[k] + rate)
+            if sat[k] >= 1.0:
+                del sat[k]
 
 
 # ======================================================================================
@@ -730,11 +798,16 @@ def gen_contract(state, kind=None, black=False):
     scale = 1 + 0.15 * (state.cycle - 1)
     cid = state.contracts["next_id"]
     state.contracts["next_id"] += 1
+    fold_ores = [k for k in ores_avail if ORE_BY_KEY[k].universe == "fold"]
     if kind is None:
         options = [("delivery", 40), ("refined", 20), ("harvest", 18), ("calibrate", 11), ("salvage", 11)]
         if not any(p.ruins >= 0.15 for p in planets):
             options = [o for o in options if o[0] != "salvage"]
+        if fold_ores:
+            options.append(("concord", 24))
         kind = _weighted(rng, options)
+    if kind == "concord" and not fold_ores:
+        kind = "delivery"
     c = {"id": cid, "kind": kind, "progress": 0, "tier": 1, "planet": None, "ore": None, "qty": 1,
          "condition": None, "reward_cr": 0, "reward_insight": 1, "relic": False, "expires": None,
          "deadline": None, "black": black, "breached": False}
@@ -752,6 +825,9 @@ def gen_contract(state, kind=None, black=False):
             reward = qty * o.value * rng.uniform(1.7, 2.3) + 120 * o.tier
             c["reward_insight"] = 1 + (o.tier + 1) // 2
             c["faction"] = "helion" if rng.random() < 0.5 else "consortium"
+        if o.universe == "fold":
+            reward *= EARTH_XENO_PRICE          # Earth pays a scarcity premium for Second Sky goods
+            c["faction"] = "xenobureau"
         c.update(ore=ore_key, qty=qty, tier=o.tier, reward_cr=int(reward))
         if black:
             c["qty"] = max(1, int(qty * 1.5))
@@ -768,25 +844,45 @@ def gen_contract(state, kind=None, black=False):
         qty = int(rng.uniform(lo, hi + 1) * scale)
         cond = rng.choice(["heat80", "hull50"])
         c.update(ore=ore_key, qty=qty, tier=max(o.tier, p.tier), planet=p.key, condition=cond,
-                 reward_cr=int(qty * o.value * 1.5 + 220 * p.tier), reward_insight=2 + p.tier,
-                 faction="academy" if rng.random() < 0.5 else "consortium")
+                 reward_cr=int((qty * o.value * 1.5 + 220 * p.tier) * fold_k(p)), reward_insight=2 + p.tier,
+                 faction=galaxy_faction(p, "academy" if rng.random() < 0.5 else "consortium"))
+    elif kind == "concord":
+        ore_key = _weighted(rng, [(k, 1 + ORE_BY_KEY[k].tier) for k in fold_ores])
+        o = ORE_BY_KEY[ore_key]
+        lo, hi = DELIVERY_QTY[o.tier]
+        qty = max(1, int(rng.uniform(lo, hi + 1) * scale * 1.5))
+        c.update(ore=ore_key, qty=qty, tier=o.tier, faction="concord",
+                 reward_cr=int(qty * o.value * rng.uniform(1.6, 2.1) + 400 * o.tier),
+                 reward_insight=3 + o.tier // 3)
     elif kind == "calibrate":
         p = rng.choice(planets)
-        c.update(planet=p.key, tier=p.tier, qty=1, reward_cr=int(260 * p.tier + 150),
-                 reward_insight=3 + p.tier, faction="signal", relay_no=rng.randint(2, 97),
+        c.update(planet=p.key, tier=p.tier, qty=1, reward_cr=int((260 * p.tier + 150) * fold_k(p) ** 2),
+                 reward_insight=3 + p.tier, faction=galaxy_faction(p, "signal"), relay_no=rng.randint(2, 97),
                  depth_frac=round(rng.uniform(0.18, 0.7), 3), x_frac=round(rng.uniform(0.15, 0.85), 3))
     elif kind == "salvage":
         cands = [p for p in planets if p.ruins >= 0.15] or planets
         p = rng.choice(cands)
         qty = rng.randint(2, 4)
-        c.update(planet=p.key, ore="datacore", tier=p.tier, qty=qty, reward_cr=int(150 * qty * p.tier),
-                 reward_insight=2 + qty, faction="academy")
+        c.update(planet=p.key, ore="datacore", tier=p.tier, qty=qty,
+                 reward_cr=int(150 * qty * p.tier * fold_k(p) ** 2), reward_insight=2 + qty,
+                 faction=galaxy_faction(p, "academy"))
     c["expires"] = rng.uniform(260, 420) if not black else rng.uniform(200, 300)
     return c
 
 
+def fold_k(planet):
+    """Second Sky field contracts pay double - the work is far harder."""
+    return 2.0 if GALAXY_BY_KEY[planet.galaxy]["universe"] == "fold" else 1.0
+
+
+def galaxy_faction(planet, default):
+    return default if planet.galaxy == "sol" else GALAXY_BY_KEY[planet.galaxy]["faction"]
+
+
 def contract_title(c) -> str:
     kind = c["kind"]
+    if kind == "concord":
+        return f"Deliver {c['qty']} {ORE_BY_KEY[c['ore']].name} to the Concord Exchange"
     if kind == "delivery":
         return f"Deliver {c['qty']} {ORE_BY_KEY[c['ore']].name}"
     if kind == "refined":
@@ -804,8 +900,14 @@ def contract_title(c) -> str:
 
 def contract_brief(c) -> str:
     kind = c["kind"]
+    if kind == "concord":
+        return ("Route Second Sky freight to the Concord on Aurelion, then press DELIVER. The Vaskari pay "
+                "fairly - and quickly.")
     if kind in ("delivery", "refined"):
         where = "Earth Vault (raw ore)" if kind == "delivery" else "Earth Vault (refined ingots)"
+        if ORE_BY_KEY[c["ore"]].universe == "fold":
+            return (f"Earth pays triple for Second Sky goods. Route a Fold depot to EARTH (a 3.75x longer haul) "
+                    f"and press DELIVER. Source: {where}.")
         return f"Ship the goods home and press DELIVER. Source: {where}."
     if kind == "harvest":
         return "Mine the ore yourself. Breaking the condition resets progress."
@@ -870,6 +972,8 @@ def abandon_contract(state, cid):
 
 
 def can_deliver(state, c) -> bool:
+    if c["kind"] == "concord":
+        return state.concord["vault"].get(c["ore"], 0) >= c["qty"]
     if c["kind"] == "delivery":
         return state.vault.get(c["ore"], 0) >= c["qty"]
     if c["kind"] == "refined":
@@ -880,7 +984,8 @@ def can_deliver(state, c) -> bool:
 def deliver_contract(state, cid):
     for c in state.contracts["active"]:
         if c["id"] == cid and can_deliver(state, c):
-            store = state.vault if c["kind"] == "delivery" else state.ingots
+            store = {"delivery": state.vault, "refined": state.ingots,
+                     "concord": state.concord["vault"]}[c["kind"]]
             _take(store, c["ore"], c["qty"])
             complete_contract(state, c)
             return True
@@ -899,6 +1004,8 @@ def complete_contract(state, c):
         state.add_credits(reward)
         state.notify(f"CONTRACT ECHO: the payment cleared twice (+{reward:,} cr)", C.GOLD, "coin")
     state.gain_insight(c["reward_insight"] + st["contract_insight"], "contract")
+    if c["kind"] == "concord":
+        recover_log(state, "concord")
     if c.get("relic"):
         missing = [r for r in U.RELICS if r not in state.relics and r not in U.LORE_RELICS]
         if missing:
@@ -1069,11 +1176,70 @@ def buy_fleet_gear(state, key):
 # ======================================================================================
 # planets, megaprojects, rebirth
 # ======================================================================================
+def galaxy_unlocked(state, gkey):
+    g = GALAXY_BY_KEY[gkey]
+    if g["universe"] == "fold" and not state.fold_open:
+        return False
+    return gkey in state.galaxies or g["jump"] == 0
+
+
+def galaxy_complete(state, gkey):
+    return all(state.planets[p.key]["unlocked"] for p in planets_in(gkey))
+
+
+def jump_cost(state, gkey):
+    return int(GALAXY_BY_KEY[gkey]["jump"] * max(0.2, 1 - state.stats()["jump_discount"]))
+
+
+def galaxy_block(state, gkey):
+    """Why a galaxy's jump licence can't be bought yet (None if it can)."""
+    g = GALAXY_BY_KEY[gkey]
+    if galaxy_unlocked(state, gkey):
+        return "already charted"
+    if g["universe"] == "fold" and not state.fold_open:
+        return "the Fold is sealed"
+    prev = previous_galaxy(gkey)
+    if prev and not galaxy_complete(state, prev):
+        return f"license every world in {GALAXY_BY_KEY[prev]['name']} first"
+    if state.credits < jump_cost(state, gkey):
+        return "insufficient credits"
+    return None
+
+
+def unlock_galaxy(state, gkey):
+    block = galaxy_block(state, gkey)
+    if block:
+        return False, block[0].upper() + block[1:]
+    state.credits -= jump_cost(state, gkey)
+    state.galaxies.add(gkey)
+    return True, f"Jump licence granted: {GALAXY_BY_KEY[gkey]['name']}"
+
+
+def prime_progress(state):
+    prime = [p for p in PLANETS if GALAXY_BY_KEY[p.galaxy]["universe"] == "prime"]
+    return sum(1 for p in prime if state.planets[p.key]["unlocked"]), len(prime)
+
+
+def check_fold(state):
+    """The seam at the bottom of the Magellan Abyss opens once every Prime world is licensed."""
+    have, total = prime_progress(state)
+    if not state.fold_open and have >= total:
+        state.fold_open = True
+        state.totals["fold_opened"] += 1
+        state.notify("THE FOLD IS OPEN // a second universe waits beyond the Magellan seam", C.VIOLET, "keystone")
+        state.notify("New in the Star Map: THE SECOND SKY. New tab: CONCORD.", C.CYAN)
+        fill_board(state)
+        return True
+    return False
+
+
 def unlock_planet(state, key):
     p = PLANET_BY_KEY[key]
     pd = state.planets[key]
     if pd["unlocked"]:
         return False, "Already licensed"
+    if not galaxy_unlocked(state, p.galaxy):
+        return False, f"Requires a jump licence for {GALAXY_BY_KEY[p.galaxy]['name']}"
     if state.recovery < p.recovery_req:
         return False, f"Requires {p.recovery_req:.0f}% Earth recovery"
     if state.credits < p.license:
@@ -1081,6 +1247,7 @@ def unlock_planet(state, key):
     state.credits -= p.license
     pd["unlocked"] = True
     fill_board(state)
+    check_fold(state)
     return True, f"Extraction licence granted: {p.name}"
 
 
@@ -1119,6 +1286,8 @@ def rebirth_cores(state) -> int:
         cores *= 1.25
     if state.has("meta:cores2"):
         cores += 2
+    if state.has("meta:foldcores") and state.fold_open:
+        cores += 3
     return int(cores)
 
 

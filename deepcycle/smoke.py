@@ -32,7 +32,9 @@ def run_smoke(shot_dir=None) -> int:
     from .data.upgrades import MEGAPROJECTS, RIG_ORDER
     from .scenes.constellation import ConstellationScene
     from .scenes.mining import MiningScene
-    from .scenes.terminal import DECRYPT_TIME, TABS, TerminalScene
+    from .scenes.terminal import DECRYPT_TIME, MAIN, TABS, TerminalScene
+    from .data.galaxies import galaxies_in, planets_in
+    from .data.upgrades import FOLD_DRIVE
     from .data.lore import LOG_BY_ID
     from .world import structures as STR
     from .world.terrain import ARCHIVE, ORE0, PAD_HALF, SKY_ROWS
@@ -156,7 +158,7 @@ def run_smoke(shot_dir=None) -> int:
         app.pop()
         yield from wait(3)
         # meta constellation
-        s.cores += 200
+        s.cores += 320
         app.push(ConstellationScene(app, meta=True))
         yield from wait(2)
         ms = app.scene
@@ -383,6 +385,92 @@ def run_smoke(shot_dir=None) -> int:
         yield from wait(5)
         check(app.state.slot == 2 and GameState.load(2).cycle == 1 and GameState.load(1).cycle == 2,
               "save slots are independent")
+        # --- the long jump: galaxy jump licences, the Fold, the Concord ------------------------------
+        u = app.state
+        u.credits = 1e10
+        u.completed_projects = [mp["key"] for mp in MEGAPROJECTS]
+        for p in planets_in("sol"):
+            if not u.planets[p.key]["unlocked"]:
+                sim.unlock_planet(u, p.key)
+        term = TerminalScene(app, "STAR MAP")
+        app.switch(term)
+        yield from wait(3)
+        term.boot = 1.0
+        detail = pygame.Rect(MAIN.x + 656, MAIN.y + 14, 386, MAIN.h - 14)
+        action_btn = (detail.x + 14 + (detail.w - 28) // 2, detail.bottom - 140 + 23)
+        real_get_pos = pygame.mouse.get_pos
+
+        def click_at(pos):
+            pygame.mouse.get_pos = lambda p=pos: p
+            yield from wait(2)
+            _post_click(pos)
+            yield from wait(3)
+
+        try:
+            term.select_galaxy("andromeda")
+            yield from wait(3)
+            shot("70_star_map_uncharted_galaxy")
+            yield from click_at(action_btn)
+            check("andromeda" in u.galaxies, "jump licence bought from the star map")
+            yield from wait(2)
+            yield from click_at(action_btn)
+            check(u.planets[term.selected_planet]["unlocked"] and term.selected_planet == "lumen",
+                  "extraction licence bought in a new galaxy")
+            for g in galaxies_in("prime"):
+                sim.unlock_galaxy(u, g["key"])
+                for p in planets_in(g["key"]):
+                    sim.unlock_planet(u, p.key)
+            check(u.fold_open, "licensing every Prime world opens the Fold")
+            term.select_galaxy("aurelian")
+            yield from wait(3)
+            shot("71_star_map_second_sky")
+            yield from click_at(action_btn)
+            check(u.planets["kesh"]["unlocked"], "Second Sky world licensed from the star map")
+            sim.unlock_planet(u, "vey")
+            # Concord Exchange
+            term.set_tab("CONCORD")
+            u.concord["vault"]["skyiron"] = 60
+            u.concord["ingots"]["skyiron"] = 5
+            yield from wait(3)
+            shot("72_concord_exchange")
+            info = pygame.Rect(MAIN.x + 706, MAIN.y + 14, 336, 330)
+            credits = u.credits
+            yield from click_at((info.centerx, info.bottom - 30))
+            check(not u.concord["vault"].get("skyiron") and u.credits > credits, "Concord Exchange buys Fold goods")
+            # Logistics: route a Second Sky depot to Earth
+            term.set_tab("LOGISTICS")
+            yield from wait(2)
+            worlds = u.unlocked_planets()
+            heights = [138 if sim.is_fold(p.key) else 112 for p in worlds]
+            idx = [p.key for p in worlds].index("kesh")
+            area = pygame.Rect(MAIN.x, MAIN.y + 60, 610, MAIN.h - 60).inflate(-16, -30).move(0, 6)
+            off = max(0, min(sum(heights) - area.h, sum(heights[:idx])))
+            app.ui._scroll["depots"] = off
+            row_y = area.y + sum(heights[:idx]) - off
+            yield from wait(2)
+            yield from click_at((area.x + 232 + 100, row_y + 108 + 11))
+            check(u.planets["kesh"]["route"] == "earth", "Second Sky depot routed to Earth")
+            shot("73_logistics_routes")
+        finally:
+            pygame.mouse.get_pos = real_get_pos
+        u.fleet["engine"] = FOLD_DRIVE
+        u.planets["kesh"]["depot"] = {"skyiron": 20}
+        ok, _ = sim.dispatch(u, 0, "kesh")
+        ship = u.fleet["ships"][0]
+        check(ok and ship["dest"] == "earth", "Fold Drive freighter launches on the long Earth run")
+        # Second Sky fieldwork: hidden pearls under a dark sky, and the Concord's moon
+        for key in ("kesh", "hush"):
+            app.switch(MiningScene(app, key))
+            yield from wait(3)
+            fm = app.scene
+            fm.show_help = False
+            yield from hold([pygame.K_s], 120)
+            yield from hold([pygame.K_d], 40)
+            yield from hold([pygame.K_s, pygame.K_d], 60)
+            check(fm.fold and isinstance(app.scene, MiningScene), f"Second Sky world {key} runs")
+            shot(f"74_{key}")
+        app.save_game()
+        check(GameState.load(2).fold_open, "the open Fold is saved")
 
     app.script = script()
     code = 0

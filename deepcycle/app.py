@@ -130,14 +130,20 @@ class App:
 
     # -- world caches -------------------------------------------------------------------
     def get_terrain(self, key):
-        from .data.planets import PLANET_BY_KEY
+        from .data.planets import PLANET_BY_KEY, universe_of
         from .world.structures import seat_all, unseat
         from .world.terrain import generate
         t = self.terrain_cache.get(key)
         if t is None:
             st = self.state.stats()
             seed = random.randrange(1, 2 ** 30)
-            t = generate(PLANET_BY_KEY[key], seed, richness=st.ore_richness)
+            p = PLANET_BY_KEY[key]
+            richness = st.ore_richness
+            if p.galaxy != "sol":
+                richness *= 1 + st["galaxy_richness"]
+            if universe_of(key) == "fold":
+                richness *= 0.7      # the Second Sky is stingier with its veins
+            t = generate(p, seed, richness=richness)
             structs = self.state.planets[key].setdefault("structures", [])
             unseat(structs)
             seat_all(t, structs)

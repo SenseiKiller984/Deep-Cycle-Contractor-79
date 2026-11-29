@@ -9,7 +9,7 @@ from .. import config as C
 from .. import sim
 from ..data import upgrades as U
 from ..data.ores import ORE_BY_KEY, ORE_INDEX, ORES
-from ..data.planets import PLANET_BY_KEY
+from ..data.planets import PLANET_BY_KEY, universe_of
 from ..ui import fmt_num, lerp_color, scale_color
 from ..world import structures as STR
 from ..world.drones import DroneSwarm
@@ -37,6 +37,14 @@ TILE_COLORS = {SOIL: None, ROCK: None, DEEP: None, BEDROCK: (30, 28, 34), LAVA: 
 SHORT_ORE = {"iron": "Ferrite", "silicon": "Silicon", "ice": "Water", "titanium": "Ti-V", "pyro": "Pyro",
              "graviton": "Graviton", "cryo": "Cryo", "biomerc": "Bio-Merc", "chrono": "Chrono",
              "darkmatter": "Dark Mtr", "neutronium": "Neutronium"}
+STORM_KINDS = ("dust_storm", "time_storm", "acid_rain", "ion_storm")
+STORM_INFO = {
+    "dust_storm": (18.0, "DUST STORM - visibility and solar charge collapsing", C.AMBER),
+    "time_storm": (12.0, "TIME-DILATION STORM", C.VIOLET),
+    "acid_rain": (16.0, "ACID RAIN - get underground or fit an Acid Canopy", (140, 230, 90)),
+    "ion_storm": (14.0, "ION STORM - energy bleeding, scanner blind", (120, 200, 255)),
+}
+FUSE_TIME = 3.0
 BUILD_KEYS = {pygame.K_1: "refinery", pygame.K_2: "driver", pygame.K_3: "battery", pygame.K_4: "gate"}
 
 
@@ -58,7 +66,8 @@ class MiningScene(Scene):
         self.pd["visited"] = True
         self.state.last_planet = planet_key
         self.state.field_planet = planet_key
-        self.music_mood = planet_key
+        from ..assets import MOODS
+        self.music_mood = planet_key if planet_key in MOODS else self.planet.galaxy
         self.rng = random.Random()
         self.t = 0.0
         self.time_scale = 1.0
@@ -92,6 +101,10 @@ class MiningScene(Scene):
         self.recall_confirm = False
         self.minimap = None
         self._light_cache = {}
+        self.fold = universe_of(planet_key) == "fold"
+        self.fuses = {}          # volatile ore -> seconds until detonation
+        self.regrow = []         # [timer, x, y, tile] bloom re-seeding events
+        self.mimic_seen = set()  # tile indices of mimic ore the rig has seen through
         self.build_mode = False
         self.build_kind = "refinery"
         self.demolish_armed = None
@@ -196,6 +209,8 @@ class MiningScene(Scene):
             t = tr.tiles[i]
             if t == AIR:
                 color = (12, 14, 26) if y <= tr.surface[x] else (24, 24, 30)
+            elif is_ore(t) and ore_of(t).mechanic == "mimic" and i not in self.mimic_seen:
+                color = scale_color(self.planet.rock, 0.55)
             elif is_ore(t):
                 color = ore_of(t).color if ore_of(t).key != "titanium" else (120, 130, 150)
             elif t == SOIL:
@@ -306,6 +321,9 @@ class MiningScene(Scene):
             return
         if self.scan_t > 0 or (self.rig.energy < 6 and not free):
             return
+        if self.ion_storm():
+            self.floaters.add(self.rig.x, self.rig.y - 24, "ION STORM - SCANNER BLIND", (120, 200, 255))
+            return
         if not free:
             self.rig.energy -= 6
         self.scan_t = 6.0
@@ -320,6 +338,9 @@ class MiningScene(Scene):
                 t = tr.tiles[y * tr.w + x]
                 if (is_ore(t) or t in (RUIN, RELAY, GAS, LAVA)) and (x - cx) ** 2 + (y - cy) ** 2 <= r * r:
                     self.scan_marks.append((x, y))
+                    if is_ore(t) and ore_of(t).mechanic == "mimic":
+                        self.mimic_seen.add(y * tr.w + x)
+                        tr.dirty.add(y * tr.w + x)
                     i = y * tr.w + x
                     if not tr.revealed[i]:
                         tr.revealed[i] = 1
@@ -374,6 +395,8 @@ class MiningScene(Scene):
                 self.absorb_t = 5.0
                 return
             amount *= (1 - min(0.9, st.hazard_resist + st[f"hazard@{self.pk}"])) * st.hazard_scale
+            if self.fold:
+                amount *= 1.6 * max(0.2, 1 + st["fold_hazard"])
         rig.hull -= amount
         if amount >= 2.5:
             self.hurt_flash = 0.25
@@ -417,6 +440,7 @@ class MiningScene(Scene):
                 if is_ore(t) and not destroy_ore:
                     continue
                 tr.set(x, y, AIR)
+                self.expose(x, y)
                 self.particles.burst(x * T + 16, y * T + 16, (200, 120, 60), 4, 200, 0.6, 3)
         self.particles.burst(px, py, (255, 200, 90), 30, 300, 0.8, 4, 100, glow=True)
         self.particles.burst(px, py, (110, 100, 100), 20, 160, 1.4, 5, -40)
@@ -435,8 +459,11 @@ class MiningScene(Scene):
             h = o.hardness
             if o.mechanic == "hard" and not self.st.has("gear:percussion"):
                 h *= 5.0
+            if o.mechanic == "crown_hard" and not self.st.has("gear:lattice_bit"):
+                h *= 8.0
             return h
-        return BASE_HARDNESS.get(tile, 0.6) * (1 + 0.12 * (self.planet.tier - 1))
+        h = BASE_HARDNESS.get(tile, 0.6) * (1 + 0.12 * (self.planet.tier - 1))
+        return h * (1.3 if self.fold else 1.0)
 
     def drill_power(self, tile, direction):
         st = self.st
@@ -456,6 +483,8 @@ class MiningScene(Scene):
         if is_ore(tile) and ore_of(tile).mechanic == "cryo" and not preheat:
             p *= 0.2
         extra = st[f"drill@{self.pk}"] + (st["ore_drill"] if is_ore(tile) else st["soft_drill"])
+        if self.fold:
+            extra += st["fold_drill"]
         depth_m = max(0.0, (rig.y / T - SKY_ROWS) * C.METERS_PER_TILE)
         extra += min(1.0, st["deep_drill"] * depth_m / 100.0)
         if st.has("u:storm_rider") and self.storm_active > 0:
@@ -521,9 +550,22 @@ class MiningScene(Scene):
                 self.rig.energy = min(st.max_energy, self.rig.energy + 3)
             if o.mechanic == "graviton":
                 self.graviton_event(tx, ty)
+            elif o.mechanic == "prismatic":
+                pool = [e[0] for e in self.planet.ores if e[0] != o.key]
+                if pool:
+                    k = self.rng.choice(pool)
+                    self.collect(k, 1 + (self.rng.random() < 0.4), cx, cy - 14)
+                    self.floaters.add(cx, cy - 34, "PRISM SPLIT", o.accent, 1.2, 13)
+            elif o.mechanic == "regrow" and self.rng.random() < 0.65:
+                self.regrow.append([12.0, tx, ty, tile])
+                self.floaters.add(cx, cy - 30, "IT WILL GROW BACK", o.color, 1.4, 12)
+            elif o.mechanic == "harmonic":
+                self.harmonic_cascade(tile, tx, ty)
+            self.fuses.pop((tx, ty), None)
             if st.has("ks:shatterpoint") and self.shatter_cd <= 0:
                 self.shatterpoint(tile, tx, ty)
-        elif tile == ARCHIVE:
+        self.expose(tx, ty)
+        if tile == ARCHIVE:
             log = sim.recover_log(self.state, self.pk)
             self.particles.burst(cx, cy, (255, 180, 70), 24, 160, 1.0, 3, 60, glow=True)
             if log:
@@ -665,6 +707,7 @@ class MiningScene(Scene):
         self.floaters.update(dt)
         self.beams.update(dt)
         self.update_meteors(dt)
+        self.update_ore_events(dt)
         self.shake = max(0.0, self.shake - dt * 30)
         self.hurt_flash = max(0.0, self.hurt_flash - dt)
         self.shatter_cd = max(0.0, self.shatter_cd - dt)
@@ -718,7 +761,10 @@ class MiningScene(Scene):
         weight = self.cargo_weight()
         wfrac = max(0.0, weight / max(1.0, st.weight_limit))
         over = weight > st.weight_limit
-        grav = GRAVITY * self.planet.gravity
+        grav = GRAVITY * self.planet.gravity * self.gravity_flux()
+        lev = rig.cargo.get("levitite", 0)
+        if lev:
+            grav *= max(0.25, 1 - 0.06 * lev)
 
         # -- horizontal ---------------------------------------------------------------
         maxv = 210.0
@@ -832,6 +878,25 @@ class MiningScene(Scene):
                         drilling_ore = ore_of(tile)
                         if drilling_ore.mechanic == "temporal" and not st.has("gear:phase_anchor"):
                             present = chrono_present(self.t, tx, ty)
+                    mech = drilling_ore.mechanic if drilling_ore else ""
+                    if mech == "repulsor" and not anchored:
+                        present = False
+                        rig.vx -= want[0] * 900 * dt
+                        rig.vy -= want[1] * 700 * dt
+                        if self.rng.random() < 0.05:
+                            self.floaters.add(rig.x, rig.y - 30, "REPULSED - ANCHOR [E] TO BITE", (255, 120, 150), 0.8)
+                        if self.rng.random() < 0.4:
+                            self.particles.spark(tx * T + 16, ty * T + 16, (255, 120, 150),
+                                                 -want[0] * 200, -want[1] * 200, 0.3, 2)
+                        rig.drill_progress = 0.0
+                    if mech == "corrosive" and not st.has("gear:acid_bit"):
+                        self.damage(6.0 * dt, quiet=True)
+                        if self.rng.random() < 0.4:
+                            self.particles.burst(tx * T + 16, ty * T + 16, (140, 255, 90), 2, 60, 0.6, 2, -30)
+                        if self.rng.random() < 0.02:
+                            self.floaters.add(rig.x, rig.y - 30, "ACID ETCHING THE HULL", (140, 255, 90), 0.8)
+                    if mech == "solar":
+                        rig.energy = min(st.max_energy, rig.energy + 10.0 * dt)
                     if present:
                         rig.drill_progress += dt * self.drill_power(tile, want) / self.hardness(tile)
                         self.phase_warned = None
@@ -848,7 +913,9 @@ class MiningScene(Scene):
                             self.phase_warned = (tx, ty)
                         if not st.has("u:chrono_echo"):
                             rig.drill_progress = 0.0
-                    if drilling_ore and drilling_ore.mechanic == "hard" and not st.has("gear:percussion"):
+                    if drilling_ore and ((drilling_ore.mechanic == "hard" and not st.has("gear:percussion"))
+                                         or (drilling_ore.mechanic == "crown_hard"
+                                             and not st.has("gear:lattice_bit"))):
                         rig.ricochet_t += dt
                         if rig.ricochet_t > 0.55:
                             rig.ricochet_t = 0
@@ -857,7 +924,8 @@ class MiningScene(Scene):
                             self.app.audio.play("clank", 0.5)
                             self.particles.burst(tx * T + 16 - want[0] * 16, ty * T + 16 - want[1] * 16,
                                                  (255, 240, 180), 8, 220, 0.3, 2, 0, glow=True)
-                            self.floaters.add(rig.x, rig.y - 30, "RICOCHET - NEED PERCUSSION HEAD", C.AMBER, 0.8)
+                            need = "LATTICE BIT" if drilling_ore.mechanic == "crown_hard" else "PERCUSSION HEAD"
+                            self.floaters.add(rig.x, rig.y - 30, f"RICOCHET - NEED {need}", C.AMBER, 0.8)
                     if rig.drill_progress >= 1.0:
                         self.break_tile(tx, ty)
                         rig.drill_target = None
@@ -1231,12 +1299,90 @@ class MiningScene(Scene):
         return None
 
     # ==================================================================================
+    # galaxy ore mechanics
+    # ==================================================================================
+    def gravity_flux(self):
+        if "gravity_flux" not in self.planet.hazards or self.st.has("gear:anchor"):
+            return 1.0
+        return 1.0 + 0.45 * math.sin(self.t * 0.35)
+
+    def ion_storm(self):
+        return (self.storm_active > 0 and self.storm_kind == "ion_storm"
+                and not self.st.has("gear:ion_shield"))
+
+    def expose(self, x, y):
+        """A tile next to (x, y) just opened up: volatile ore touched by air starts its fuse."""
+        tr = self.terrain
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            t = tr.get(nx, ny)
+            if is_ore(t) and ore_of(t).mechanic == "volatile" and (nx, ny) not in self.fuses:
+                self.fuses[(nx, ny)] = FUSE_TIME
+                self.floaters.add(nx * T + 16, ny * T - 4, "FUSE LIT!", C.RED, 1.2, 14)
+                self.app.audio.play("alert", 0.35)
+
+    def harmonic_cascade(self, tile, tx, ty):
+        tr = self.terrain
+        seen, stack, hits = {(tx, ty)}, [(tx, ty)], []
+        while stack and len(hits) < 14:
+            x, y = stack.pop()
+            for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if n not in seen and tr.get(*n) == tile:
+                    seen.add(n)
+                    hits.append(n)
+                    stack.append(n)
+        if not hits:
+            return
+        o = ore_of(tile)
+        for x, y in hits:
+            tr.set(x, y, AIR)
+            self.beams.add(tx * T + 16, ty * T + 16, x * T + 16, y * T + 16, o.accent, 0.5)
+            self.particles.burst(x * T + 16, y * T + 16, o.color, 8, 160, 0.6, 3, 200, glow=True)
+        self.collect(o.key, len(hits), tx * T + 16, ty * T - 24)
+        self.floaters.add(tx * T + 16, ty * T - 44, f"HARMONIC CASCADE x{len(hits)}", o.accent, 1.8, 16)
+        self.app.audio.play("lore", 0.4)
+
+    def update_ore_events(self, dt):
+        tr = self.terrain
+        for pos in list(self.fuses):
+            self.fuses[pos] -= dt
+            if self.fuses[pos] <= 0:
+                del self.fuses[pos]
+                t = tr.get(*pos)
+                if is_ore(t) and ore_of(t).mechanic == "volatile":
+                    tr.set(pos[0], pos[1], AIR)
+                    self.explode_at(pos[0] * T + 16, pos[1] * T + 16, 1.7, 30)
+        for ev in list(self.regrow):
+            ev[0] -= dt
+            if ev[0] > 0:
+                continue
+            self.regrow.remove(ev)
+            _, x, y, tile = ev
+            rr = self.rig.rect().inflate(6, 6)
+            spots = [(x + dx, y + dy) for dx in range(-2, 3) for dy in range(-2, 3)
+                     if tr.get(x + dx, y + dy) in SOFT and y + dy > tr.surface[max(0, min(tr.w - 1, x + dx))]
+                     and not rr.colliderect(pygame.Rect((x + dx) * T, (y + dy) * T, T, T))]
+            if spots:
+                nx, ny = self.rng.choice(spots)
+                tr.set(nx, ny, tile)
+                self.particles.burst(nx * T + 16, ny * T + 16, ore_of(tile).color, 10, 80, 0.8, 3, -20, glow=True)
+        cx, cy = self.rig.tile()
+        for y in range(cy - 2, cy + 3):          # the headlamp sees through mimics up close
+            for x in range(cx - 2, cx + 3):
+                t = tr.get(x, y)
+                if is_ore(t) and ore_of(t).mechanic == "mimic":
+                    i = y * tr.w + x
+                    if i not in self.mimic_seen:
+                        self.mimic_seen.add(i)
+                        tr.dirty.add(i)
+                        self.floaters.add(x * T + 16, y * T - 4, "NOT ROCK...", (200, 180, 255), 1.2, 12)
+
+    # ==================================================================================
     # hazards
     # ==================================================================================
     def update_hazards(self, dt):
         hz = self.planet.hazards
-        storm = "dust_storm" if "dust_storm" in hz else ("time_storm" if "time_storm" in hz else None)
-        if storm:
+        storms = [k for k in STORM_KINDS if k in hz]
+        if storms:
             if self.storm_active > 0:
                 self.storm_active -= dt
                 if self.storm_active <= 0:
@@ -1246,20 +1392,27 @@ class MiningScene(Scene):
                 self.storm_t -= dt
                 if self.storm_t <= 0:
                     self.storm_t = self.rng.uniform(40, 75)
-                    self.storm_kind = storm
-                    if storm == "dust_storm":
-                        self.storm_active = 18.0
-                        self.state.notify("DUST STORM - visibility and solar charge collapsing", C.AMBER, "alert")
-                    else:
-                        self.storm_active = 12.0
+                    kind = self.rng.choice(storms)
+                    self.storm_kind = kind
+                    length, msg, color = STORM_INFO[kind]
+                    self.storm_active = length
+                    if kind == "time_storm":
                         if self.st.has("gear:anchor"):
                             self.time_scale = 1.0
-                            self.state.notify("TIME-DILATION STORM - anchor hydraulics holding you in phase",
-                                              C.VIOLET, "alert")
+                            msg += " - anchor hydraulics holding you in phase"
                         else:
                             self.time_scale = self.rng.choice((0.55, 1.6))
-                            self.state.notify(f"TIME-DILATION STORM - local time x{self.time_scale}", C.VIOLET,
-                                              "alert")
+                            msg += f" - local time x{self.time_scale}"
+                    elif kind == "ion_storm" and self.st.has("gear:ion_shield"):
+                        msg = "ION STORM - Ion Shielding holding"
+                    elif kind == "acid_rain" and self.st.has("gear:acid_canopy"):
+                        msg = "ACID RAIN - Acid Canopy holding"
+                    self.state.notify(msg, color, "alert")
+        if self.storm_active > 0 and self.storm_kind == "acid_rain" and not self.st.has("gear:acid_canopy") \
+                and self.rig.y / T - SKY_ROWS < 10 and not self.rig.dead:
+            self.damage(4.0 * dt, env=True, quiet=True)
+        if self.ion_storm() and not self.rig.dead:
+            self.rig.energy = max(0.0, self.rig.energy - 3.0 * dt)
         if "meteors" in hz:
             depth = self.rig.y / T - SKY_ROWS
             if depth < 10:
@@ -1416,10 +1569,17 @@ class MiningScene(Scene):
                             pygame.draw.rect(surf, (230, 210, 140), (px + 2, py + 2, T - 4, T - 4), 1)
                     elif o.mechanic == "sentient":
                         blit(ores[oi][v & 1], (px, py + math.sin(t_now * 5 + tx) * 1.5))
+                    elif o.mechanic == "mimic" and (row + tx) not in self.mimic_seen:
+                        disguise = variants[DEEP] if df >= 0.5 else variants[ROCK]
+                        blit(disguise[v % len(disguise)], (px, py))   # indistinguishable from rock
                     else:
                         blit(ores[oi][v & 1], (px, py))
-                    if o.glow:
+                    if o.glow and not (o.mechanic == "mimic" and (row + tx) not in self.mimic_seen):
                         glow_list.append((px + 16, py + 16, o.accent, 30))
+                    fuse = self.fuses.get((tx, ty))
+                    if fuse is not None and int(t_now * (12 if fuse < 1 else 5)) % 2 == 0:
+                        pygame.draw.rect(surf, C.RED, (px + 1, py + 1, T - 2, T - 2), 2)
+                        glow_list.append((px + 16, py + 16, (255, 80, 40), 26))
                 else:
                     vs = variants.get(t)
                     blit(vs[v % len(vs)], (px, py))
@@ -1525,6 +1685,8 @@ class MiningScene(Scene):
         rig = self.rig
         depth = rig.y / T - SKY_ROWS
         alpha = int(max(0, min(238, (depth - 4) * 10)))
+        if "darkness" in self.planet.hazards:
+            alpha = max(alpha, 185)
         dust = self.storm_active > 0 and self.storm_kind == "dust_storm"
         if dust:
             alpha = max(alpha, 140)
@@ -1541,6 +1703,22 @@ class MiningScene(Scene):
         surf.blit(dark, (0, 0))
 
     def draw_overlays(self, surf):
+        if self.storm_active > 0 and self.storm_kind in ("acid_rain", "ion_storm"):
+            acid = self.storm_kind == "acid_rain"
+            ov = pygame.Surface((C.SCREEN_W, C.SCREEN_H), pygame.SRCALPHA)
+            ov.fill((90, 160, 40, 40) if acid else (40, 90, 160, 36))
+            surf.blit(ov, (0, 0))
+            for i in range(50 if acid else 14):
+                if acid:
+                    x = (i * 157 + int(self.t * 40)) % C.SCREEN_W
+                    y = (i * 89 + int(self.t * 700)) % C.SCREEN_H
+                    pygame.draw.line(surf, (170, 255, 110), (x, y), (x - 4, y + 16), 1)
+                else:
+                    x = (i * 211 + int(self.t * 300)) % C.SCREEN_W
+                    y = (i * 131) % C.SCREEN_H
+                    if int(self.t * 9 + i) % 3 == 0:
+                        pygame.draw.lines(surf, (170, 220, 255), False,
+                                          [(x, y), (x + 8, y + 12), (x - 4, y + 22), (x + 6, y + 36)], 1)
         if self.storm_active > 0:
             if self.storm_kind == "dust_storm":
                 ov = pygame.Surface((C.SCREEN_W, C.SCREEN_H), pygame.SRCALPHA)
@@ -1630,6 +1808,15 @@ class MiningScene(Scene):
             banners.append(("CRUSHING PRESSURE", C.RED))
         if "radiation" in self.planet.hazards and not st.has("gear:radiation"):
             banners.append(("RADIATION", C.RED))
+        if self.storm_active > 0 and self.storm_kind == "acid_rain" and not st.has("gear:acid_canopy"):
+            banners.append(("ACID RAIN", (140, 230, 90)))
+        if self.ion_storm():
+            banners.append(("ION STORM - SCANNER BLIND", (120, 200, 255)))
+        flux = self.gravity_flux()
+        if abs(flux - 1.0) > 0.05:
+            banners.append((f"GRAVITY FLUX x{flux:.2f}", (150, 200, 255)))
+        if self.fuses:
+            banners.append(("VOLATILE ORE FUSED - DRILL IT OR CLEAR OUT", C.RED))
         if rig.heat > st.max_heat * 0.8:
             banners.append(("HEAT CRITICAL - [Q] PULSE COOL", C.RED))
         if self.cargo_weight() > st.weight_limit:

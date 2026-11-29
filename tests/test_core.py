@@ -11,6 +11,7 @@ os.environ.setdefault("DEEPCYCLE_DATA_DIR", tempfile.mkdtemp(prefix="deepcycle-t
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
+from deepcycle import config as C  # noqa: E402
 from deepcycle import sim, skilltree  # noqa: E402
 from deepcycle.data.ores import ORE_BY_KEY, ORES  # noqa: E402
 from deepcycle.data.planets import PLANETS  # noqa: E402
@@ -219,4 +220,5 @@ def test_megaprojects_and_rebirth():
 def test_all_ores_have_sane_numbers():
     for o in ORES:
         assert o.hardness > 0 and o.value > 0
-        assert o.tier in (1, 2, 3, 4, 5)
+        assert 1 <= o.tier <= 10 and o.tier in C.TIER_COLORS
+        assert o.universe in ("prime", "fold")

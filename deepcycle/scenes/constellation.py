@@ -211,7 +211,7 @@ class ConstellationScene(Scene):
                 self.cam_y -= speed
             if held(pygame.K_DOWN, pygame.K_s):
                 self.cam_y += speed
-        lim = 1900 if not self.meta else 800
+        lim = 1900 if not self.meta else 1150
         self.cam_x = max(-lim, min(lim, self.cam_x))
         self.cam_y = max(-lim, min(lim, self.cam_y))
         for k in list(self.flash):

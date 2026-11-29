@@ -114,6 +114,10 @@ class DroneSwarm:
             return False
         if o.mechanic == "temporal" and not st.has("gear:phase_anchor"):
             return False
+        if o.mechanic == "crown_hard" and not st.has("gear:lattice_bit"):
+            return False
+        if o.mechanic == "repulsor":
+            return False   # it shoves drones out of the tunnel
         return True
 
     def find_target(self, start, radius):

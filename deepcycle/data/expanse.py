@@ -257,6 +257,14 @@ NEW_STAT_LABELS = {
     "drone_cost": ("Drone Price", "pct"),
     "battery_range": ("Battery Station Range", "pct"),
     "battery_charge": ("Battery Recharge Rate", "pct"),
+    # galaxies & the Second Sky
+    "fold_speed": ("Second Sky Freighter Speed", "pct"),
+    "xeno_price": ("Earth Price for Second Sky Goods", "pct"),
+    "concord_price": ("Concord Exchange Prices", "pct"),
+    "jump_discount": ("Galaxy Jump Licence Discount", "pct"),
+    "fold_drill": ("Drill Speed in the Second Sky", "pct"),
+    "fold_hazard": ("Second Sky Hazard Severity", "pct"),
+    "galaxy_richness": ("Ore Richness beyond Sol", "pct"),
 }
 
 QUAL_LABELS = {
@@ -275,7 +283,7 @@ QUAL_LABELS = {
 }
 
 CONTRACT_KIND_NAMES = {"delivery": "Delivery", "refined": "Refined Delivery", "harvest": "Harvest",
-                       "calibrate": "Calibration", "salvage": "Salvage"}
+                       "calibrate": "Calibration", "salvage": "Salvage", "concord": "Concord"}
 
 UNIQUE_FLAG_TEXT = {
     "u:first_strike": "The first ore vein you break after each deployment yields +3 units",

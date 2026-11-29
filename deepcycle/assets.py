@@ -538,6 +538,9 @@ SPEAKERS = {
     "Earth Command": {"f0": 128, "jitter": 0.02, "rate": 0.95, "ring": 0.0, "crush": 5},
     "SIGNAL-79": {"f0": 92, "jitter": 0.0, "rate": 0.85, "ring": 0.55, "crush": 4},
     "Consortium Broadcast": {"f0": 140, "jitter": 0.04, "rate": 1.1, "ring": 0.0, "crush": 5},
+    "Survey Lead Mara Quist": {"f0": 172, "jitter": 0.05, "rate": 1.02, "ring": 0.0, "crush": 6},
+    "Contractor 31": {"f0": 114, "jitter": 0.07, "rate": 0.92, "ring": 0.0, "crush": 6},
+    "Speaker Ilth": {"f0": 78, "jitter": 0.0, "rate": 0.8, "ring": 0.35, "crush": 5},
 }
 
 
@@ -646,6 +649,15 @@ MOODS = {
     "io":        dict(root=48, scale=PHRYGIAN, prog="phrygian", bar=8.0, density=0.22, pluck="square", pad="pad", sparkle=0.15, pad_vol=0.50),
     "xeno7":     dict(root=43, scale=LYDIAN, prog="lydian", bar=10.0, density=0.20, pluck="bell", pad="pad_bright", sparkle=0.7, pad_vol=0.50),
     "magnetar":  dict(root=40, scale=PHRYGIAN, prog="phrygian", bar=12.0, density=0.12, pluck="saw", pad="pad", sparkle=0.1, pad_vol=0.60),
+    # the outer Prime galaxies
+    "andromeda": dict(root=49, scale=LYDIAN, prog="lydian", bar=9.0, density=0.24, pluck="bell", pad="pad_bright", sparkle=0.8, pad_vol=0.45),
+    "cygnus":    dict(root=46, scale=DORIAN, prog="dorian", bar=10.0, density=0.20, pluck="tri", pad="pad", sparkle=0.4, pad_vol=0.55),
+    "magellan":  dict(root=41, scale=MINOR, prog="minor", bar=13.0, density=0.10, pluck="sine", pad="pad", sparkle=0.5, pad_vol=0.55),
+    # the Second Sky
+    "aurelian":  dict(root=50, scale=LYDIAN, prog="lydian", bar=8.0, density=0.26, pluck="bell", pad="pad_bright", sparkle=0.7, pad_vol=0.50),
+    "umbral":    dict(root=39, scale=PHRYGIAN, prog="phrygian", bar=14.0, density=0.08, pluck="sine", pad="pad", sparkle=0.3, pad_vol=0.60),
+    "ember":     dict(root=45, scale=PHRYGIAN, prog="phrygian", bar=8.0, density=0.22, pluck="square", pad="pad", sparkle=0.2, pad_vol=0.50),
+    "crown":     dict(root=42, scale=MINOR, prog="minor", bar=11.0, density=0.14, pluck="saw", pad="pad_bright", sparkle=0.4, pad_vol=0.55),
 }
 
 PAD_LOOP = 2.0   # seconds; every partial gets a whole number of cycles so loops are seamless

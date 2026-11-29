@@ -12,6 +12,8 @@ from .. import config as C
 from .. import sim
 from ..assets import VoiceHandle
 from ..data import upgrades as U
+from ..data.galaxies import (EARTH_ROUTE_MULT, EARTH_XENO_PRICE, GALAXY_BY_KEY, HOMEWORLD, UNIVERSES, galaxies_in,
+                              planets_in)
 from ..data.lore import LOG_BY_ID, THREAD_ORDER, THREADS, logs_for
 from ..data.ores import ORE_BY_KEY, ORE_INDEX, ORES
 from ..data.planets import PLANET_BY_KEY, PLANETS, mass_driver_allowed
@@ -19,22 +21,24 @@ from ..skilltree import BRANCHES, FLAG_TEXT, get_tree
 from ..ui import fmt_num, fmt_time, lerp_color, scale_color
 from .base import Scene
 
-TABS = ["CONTRACTS", "LOGISTICS", "VAULT", "WORKSHOP", "STAR MAP", "EARTH", "ARCHIVE", "CODEX"]
-PLANET_NAMES = {"luna": "Luna", "mars": "Mars", "belt": "Ceres Field", "europa": "Europa", "io": "Io",
-                "xeno7": "Xeno-7", "magnetar": "Magnetar Core", "relay": "relay calibrations"}
+TABS = ["CONTRACTS", "LOGISTICS", "VAULT", "WORKSHOP", "STAR MAP", "EARTH", "CONCORD", "ARCHIVE", "CODEX"]
+PLANET_NAMES = {p.key: p.name for p in PLANETS}
+PLANET_NAMES.update({"relay": "relay calibrations", "concord": "Concord contracts"})
 GLYPHS = "#$%&*+=?@[]{}<>/\\|~^01"
 
 
-def star_map_layout(i, t, rect):
+def star_map_layout(i, t, rect, n=7):
     """Sun, planet centre and orbit radii for planet ``i`` on the star map.
 
     Planets sway gently on the sunward-facing right half of their orbits instead of
     circling the sun, so they always stay inside ``rect`` (and never slide under the
     navigation buttons on the left)."""
     sun = (rect.x + 60, rect.centery)
-    radius = 70 + i * 74
+    step = 1.0 / max(1, n - 1)
+    r0 = 70 if n >= 7 else 96  # small galaxies: keep the first world clear of the star's glyph
+    radius = r0 + i * (514 - r0) * step
     rx, ry = radius * 0.9, radius * 0.62
-    ang = -0.9 + i * 0.3 + 0.07 * math.sin(t * 0.15 + i * 1.3)
+    ang = -0.9 + i * 1.6 * step + 0.07 * math.sin(t * 0.15 + i * 1.3)
     cx = sun[0] + math.cos(ang) * rx
     cy = sun[1] + math.sin(ang) * ry
     size = 8 + (i + 1) * 3
@@ -54,6 +58,7 @@ class TerminalScene(Scene):
         self.tab = tab or getattr(app, "last_tab", "CONTRACTS")
         self.t = 0.0
         self.selected_planet = self.state.last_planet
+        self.map_galaxy = PLANET_BY_KEY[self.selected_planet].galaxy
         self.codex_sel = 0
         self.confirm = None
         self.boot = 0.0
@@ -75,7 +80,7 @@ class TerminalScene(Scene):
                         self.confirm = None
                     else:
                         self.deploy(self.state.last_planet)
-                elif pygame.K_1 <= e.key <= pygame.K_8:
+                elif pygame.K_1 <= e.key <= pygame.K_9:
                     self.set_tab(TABS[e.key - pygame.K_1])
                 elif e.key == pygame.K_c:
                     self.open_constellation()
@@ -185,7 +190,7 @@ class TerminalScene(Scene):
         glow = 0.6 + 0.4 * math.sin(self.t * 3)
         col = lerp_color(C.CYAN, C.WHITE, glow * 0.3) if self.state.insight > 0 else C.CYAN
         if ui.button(surf, (12, y, 200, 52), "CONSTELLATION", color=col, size=16,
-                     tooltip=[("Spend Insight on the 1,289-node skill web  [C]", C.CYAN)]):
+                     tooltip=[(f"Spend Insight on the {len(get_tree().nodes):,}-node skill web  [C]", C.CYAN)]):
             self.open_constellation()
         if self.state.insight:
             ui.text(surf, f"{self.state.insight} pts", (112, y + 44), 11, C.WHITE, anchor="center")
@@ -276,16 +281,18 @@ class TerminalScene(Scene):
         ui.push_clip(surf, area)
         if not cards:
             ui.wrapped(surf, "No active contracts. Accept offers from the board. Delivery contracts are paid "
-                             "from the Earth Vault; harvest, salvage and calibration contracts are completed "
-                             "in the field.", (area.x + 8, area.y + 8, area.w - 16, 200), 14, C.GREY)
+                             "from the Earth Vault (Concord contracts from the Concord Exchange); harvest, "
+                             "salvage and calibration contracts are completed in the field.", (area.x + 8, area.y + 8, area.w - 16, 200), 14, C.GREY)
         for i, c in enumerate(list(cards)):
             r = pygame.Rect(area.x, area.y + i * (h + 8) - off, area.w - 8, h)
             self.draw_contract_card(surf, r, c, True)
-            if c["kind"] in ("delivery", "refined"):
+            if c["kind"] in ("delivery", "refined", "concord"):
                 ok = sim.can_deliver(s, c)
-                store = s.vault if c["kind"] == "delivery" else s.ingots
+                store = {"delivery": s.vault, "refined": s.ingots, "concord": s.concord["vault"]}[c["kind"]]
                 have = store.get(c["ore"], 0)
-                ui.text(surf, f"vault: {have}/{c['qty']}", (r.x + 12, r.bottom - 28), 13, C.CRT if ok else C.AMBER)
+                where = "concord" if c["kind"] == "concord" else "vault"
+                ui.text(surf, f"{where}: {have}/{c['qty']}", (r.x + 12, r.bottom - 28), 13,
+                        C.CRT if ok else C.AMBER)
                 if ui.button(surf, (r.right - 214, r.bottom - 34, 100, 26), "DELIVER", enabled=ok, color=C.GOLD,
                              size=13, sound="coin"):
                     sim.deliver_contract(s, c["id"])
@@ -351,13 +358,17 @@ class TerminalScene(Scene):
         ui.panel(surf, dep, "PLANETARY DEPOTS")
         area = dep.inflate(-16, -30).move(0, 6)
         planets = s.unlocked_planets()
-        row_h = 112
-        off = ui.scroll("depots", area, len(planets) * row_h)
+        heights = [138 if sim.is_fold(p.key) else 112 for p in planets]
+        off = ui.scroll("depots", area, sum(heights))
         ui.push_clip(surf, area)
         idle = sim.first_idle_ship(s)
+        top = area.y - off
         for i, p in enumerate(planets):
             pd = s.planets[p.key]
-            r = pygame.Rect(area.x, area.y + i * row_h - off, area.w - 10, row_h - 8)
+            r = pygame.Rect(area.x, top, area.w - 10, heights[i] - 8)
+            top += heights[i]
+            if r.bottom < area.y or r.y > area.bottom:
+                continue
             pygame.draw.rect(surf, (12, 22, 20), r)
             pygame.draw.rect(surf, C.CRT_DIM, r, 1)
             pygame.draw.circle(surf, p.orbit_color, (r.x + 18, r.y + 18), 9)
@@ -381,12 +392,38 @@ class TerminalScene(Scene):
             # freighter dispatch
             fuel = sim.fuel_cost(s, p.key)
             by = r.y + 56
+            fold = sim.is_fold(p.key)
+            drive_ok = not fold or s.fleet["engine"] >= U.FOLD_DRIVE
+            trip = 2 * p.travel / sim.route_speed(s, p.key) * sim.route_mult(s, p.key)
+            home = "the Concord Exchange" if sim.freight_dest(s, p.key) == "concord" else "Earth"
             if ui.button(surf, (r.x + 10, by, 170, 26), f"DISPATCH  -{fuel} cr", size=12,
-                         enabled=idle is not None and units > 0 and s.credits >= fuel,
-                         tooltip=[f"Send the next idle freighter to {p.name}.",
-                                  f"Round trip ~{fmt_time(2 * p.travel / st.ship_speed)}"]):
+                         enabled=idle is not None and units > 0 and s.credits >= fuel and drive_ok,
+                         tooltip=[f"Send the next idle freighter to {p.name}, hauling to {home}.",
+                                  f"Round trip ~{fmt_time(trip)}"]
+                         + ([] if drive_ok else [("Needs Fold Drives (Workshop > Fleet)", C.RED)])):
                 self.result(sim.dispatch(s, idle, p.key))
                 idle = sim.first_idle_ship(s)
+            if fold:
+                ry = r.y + 108
+                route = sim.freight_dest(s, p.key)
+                ui.text(surf, "ROUTE", (r.x + 10, ry + 3), 11, C.CRT_DIM, bold=True)
+                if ui.button(surf, (r.x + 56, ry, 170, 22), "CONCORD (1x)", size=11, selected=route == "concord",
+                             color=C.TEAL, tooltip=[("Concord Exchange, Aurelion", C.TEAL),
+                                                    "Short haul. The Vaskari pay their everyday local price.",
+                                                    "Mass drivers and gates in the Second Sky always feed "
+                                                    "the Concord."]):
+                    pd["route"] = "concord"
+                if ui.button(surf, (r.x + 232, ry, 200, 22),
+                             f"EARTH ({EARTH_XENO_PRICE:.0f}x, {EARTH_ROUTE_MULT:g}x time)", size=11,
+                             selected=route == "earth", color=C.GOLD,
+                             tooltip=[("The long haul home", C.GOLD),
+                                      f"Freighters take {EARTH_ROUTE_MULT:g}x as long and burn "
+                                      f"{EARTH_ROUTE_MULT:g}x the fuel, but Earth pays "
+                                      f"{EARTH_XENO_PRICE:.0f}x for goods from another universe."]):
+                    pd["route"] = "earth"
+                if not drive_ok:
+                    ui.text(surf, "NEEDS FOLD DRIVES", (r.right - 10, ry + 4), 11, C.RED, anchor="topright",
+                            bold=True)
             if s.fleet.get("autopilot"):
                 if ui.button(surf, (r.x + 186, by, 90, 26), "AUTO ON" if pd.get("auto", True) else "AUTO OFF",
                              size=12, selected=pd.get("auto", True), tooltip="Autopilot schedules for this depot"):
@@ -457,12 +494,14 @@ class TerminalScene(Scene):
             else:
                 p = PLANET_BY_KEY[ship["planet"]]
                 frac = 1 - ship["t"] / max(0.01, ship["total"])
+                hub = "AURELION" if ship.get("dest") == "concord" else "EARTH"
                 if ship["state"] == "outbound":
                     text = f"OUTBOUND -> {p.name}  {fmt_time(ship['t'])}"
                     col = C.AMBER
                 else:
-                    text = f"RETURNING <- {p.name} [{int(sum(ship['cargo'].values()))}u]  {fmt_time(ship['t'])}"
-                    col = C.CRT
+                    text = (f"{hub} <- {p.name} [{int(sum(ship['cargo'].values()))}u]  "
+                            f"{fmt_time(ship['t'])}")
+                    col = C.TEAL if hub == "AURELION" else C.CRT
                 ui.text(surf, text, (area.x + 170, y + 3), 12, col)
                 ui.bar(surf, (area.x + 4, y + 24, area.w - 20, 6), frac, col)
         ui.pop_clip(surf)
@@ -476,9 +515,13 @@ class TerminalScene(Scene):
                              "buy drones in the Workshop. Drones mine passively into planetary depots.",
                        (dr.x + 14, dr.y + 20, dr.w - 28, 120), 13, C.GREY)
             return
-        y = dr.y + 18
-        for p in s.unlocked_planets():
-            if not s.planets[p.key]["visited"]:
+        sites = [p for p in s.unlocked_planets() if s.planets[p.key]["visited"]]
+        area = pygame.Rect(dr.x + 6, dr.y + 16, dr.w - 12, dr.h - 22)
+        off = ui.scroll("drones", area, len(sites) * 26)
+        ui.push_clip(surf, area)
+        for i, p in enumerate(sites):
+            y = area.y + 2 + i * 26 - off
+            if y + 24 < area.y or y > area.bottom:
                 continue
             n = s.drones["assigned"].get(p.key, 0)
             ui.text(surf, p.name, (dr.x + 14, y + 4), 13, C.WHITE)
@@ -488,9 +531,7 @@ class TerminalScene(Scene):
             if ui.button(surf, (dr.x + 214, y, 26, 22), "+", size=13, enabled=used < owned):
                 sim.assign_drone(s, p.key, +1)
             ui.text(surf, f"{n * sim.drone_rate(s, p.key) * 60:.1f} u/min", (dr.x + 254, y + 4), 12, C.CRT_DIM)
-            y += 26
-            if y > dr.bottom - 26:
-                break
+        ui.pop_clip(surf)
 
     # ==================================================================================
     # VAULT
@@ -592,6 +633,118 @@ class TerminalScene(Scene):
                                  f"SELL ALL RAW  ~{fmt_num(total_raw)} cr", color=C.GOLD, size=13, sound="coin"):
             got = sum(sim.sell(s, k, n) for k, n in list(s.vault.items()))
             s.notify(f"Liquidated raw stock for {fmt_num(got)} cr", C.GOLD)
+
+    # ==================================================================================
+    # CONCORD
+    # ==================================================================================
+    def tab_concord(self, surf):
+        ui = self.app.ui
+        s = self.state
+        st = s.stats()
+        if not s.fold_open:
+            p = pygame.Rect(MAIN.x, MAIN.y + 14, MAIN.w, MAIN.h - 14)
+            ui.panel(surf, p, "CONCORD EXCHANGE // NO SIGNAL", title_color=C.GREY)
+            have, total = sim.prime_progress(s)
+            ui.text(surf, "THE FOLD IS SEALED", (p.centerx, p.y + 120), 30, C.VIOLET, anchor="center", bold=True)
+            ui.wrapped(surf, "Deep-space survey keeps picking up a carrier wave from beneath the Magellan Wells: "
+                             "a seam in the dark between galaxies. Earth Command believes it opens onto another "
+                             "universe, and that it will only resolve for a contractor holding extraction rights "
+                             "to every world in this one.", (p.x + 160, p.y + 160, p.w - 320, 120), 15, C.CRT_MID)
+            ui.text(surf, f"PRIME WORLDS LICENSED  {have}/{total}", (p.centerx, p.y + 300), 16, C.WHITE,
+                    anchor="center", bold=True)
+            ui.bar(surf, (p.centerx - 260, p.y + 322, 520, 14), have / total, C.VIOLET)
+            ui.wrapped(surf, "Buy jump licences for Andromeda Drift, Cygnus Tangle and Magellan Wells in the "
+                             "STAR MAP, then license every planet in all four galaxies.",
+                       (p.x + 220, p.y + 360, p.w - 440, 60), 13, C.CRT_DIM)
+            return
+        left = pygame.Rect(MAIN.x, MAIN.y + 14, 690, MAIN.h - 14)
+        ui.panel(surf, left, "CONCORD EXCHANGE // AURELION", title_color=HOMEWORLD["color"])
+        cols = [(left.x + 14, "MATERIAL"), (left.x + 210, "RAW"), (left.x + 262, "CONCORD"),
+                (left.x + 346, "INGOTS"), (left.x + 410, "CONCORD"), (left.x + 494, "EARTH PAYS")]
+        for x, h in cols:
+            ui.text(surf, h, (x, left.y + 14), 12, C.CRT_DIM, bold=True)
+        area = pygame.Rect(left.x + 6, left.y + 34, left.w - 12, left.h - 84)
+        vault, ingots = s.concord["vault"], s.concord["ingots"]
+        keys = [o.key for o in ORES if vault.get(o.key, 0) or ingots.get(o.key, 0)]
+        off = ui.scroll("concord", area, len(keys) * 40)
+        ui.push_clip(surf, area)
+        if not keys:
+            ui.wrapped(surf, "Nothing on the Exchange floor. Freight from Second Sky depots routed to the CONCORD "
+                             "lands here; mass drivers and gates in the Second Sky always feed it.",
+                       (area.x + 10, area.y + 10, area.w - 20, 100), 14, C.GREY)
+        for i, k in enumerate(keys):
+            o = ORE_BY_KEY[k]
+            y = area.y + i * 40 - off
+            if i % 2 == 0:
+                pygame.draw.rect(surf, (12, 18, 24), (area.x, y, area.w - 8, 38))
+            self.ore_chip(surf, area.x + 8, y + 13, k, 12)
+            ui.text(surf, o.name, (area.x + 26, y + 4), 13, C.WHITE)
+            ui.text(surf, o.ingot or "-", (area.x + 26, y + 20), 11, C.CRT_DIM)
+            raw, ing = vault.get(k, 0), ingots.get(k, 0)
+            ui.text(surf, str(raw), (left.x + 210, y + 10), 14, C.WHITE if raw else C.GREY)
+            ui.text(surf, f"{sim.concord_price(s, k):.0f}", (left.x + 262, y + 10), 13, C.TEAL)
+            ui.text(surf, str(ing), (left.x + 346, y + 10), 14, C.WHITE if ing else C.GREY)
+            if o.ingot:
+                ui.text(surf, f"{sim.concord_price(s, k, True):.0f}", (left.x + 410, y + 10), 13, C.TEAL)
+            ui.text(surf, f"{sim.price(s, k):.0f}", (left.x + 494, y + 10), 13, C.GOLD)
+            bx = left.x + 560
+            if ui.button(surf, (bx, y + 6, 54, 26), "SELL R", size=11, enabled=raw > 0, color=C.TEAL, sound="coin",
+                         tooltip=f"Sell all raw to the Vaskari for ~{fmt_num(sim.concord_price(s, k) * raw)} cr"):
+                got = sim.sell_concord(s, k, raw)
+                s.notify(f"Concord bought {raw} {o.name} for {fmt_num(got)} cr", C.TEAL)
+            if ui.button(surf, (bx + 58, y + 6, 54, 26), "SELL I", size=11, enabled=ing > 0, color=C.TEAL,
+                         sound="coin",
+                         tooltip=f"Sell all ingots for ~{fmt_num(sim.concord_price(s, k, True) * ing)} cr"):
+                got = sim.sell_concord(s, k, ing, True)
+                s.notify(f"Concord bought {ing} {o.ingot} for {fmt_num(got)} cr", C.TEAL)
+        ui.pop_clip(surf)
+        ui.wrapped(surf, "Concord prices are the local, everyday rate. Earth pays "
+                         f"{EARTH_XENO_PRICE * (1 + st['xeno_price']):.1f}x for Second Sky goods, but freight routed "
+                         f"to Earth takes {EARTH_ROUTE_MULT:g}x as long.",
+                   (left.x + 14, left.bottom - 44, left.w - 28, 36), 11, C.CRT_DIM)
+        # right: Aurelion + route summary
+        info = pygame.Rect(MAIN.x + 706, MAIN.y + 14, 336, 330)
+        ui.panel(surf, info, "AURELION", title_color=HOMEWORLD["color"])
+        c = (info.x + 60, info.y + 70)
+        pygame.draw.circle(surf, (30, 90, 160), c, 34)
+        pygame.draw.circle(surf, (90, 200, 255), (c[0] - 8, c[1] - 7), 15)
+        pygame.draw.circle(surf, (120, 230, 190), (c[0] + 10, c[1] + 9), 8)
+        ring = 46 + 3 * math.sin(self.t * 1.5)
+        pygame.draw.ellipse(surf, HOMEWORLD["color"], (c[0] - ring, c[1] - ring * 0.3, ring * 2, ring * 0.6), 1)
+        ui.wrapped(surf, HOMEWORLD["desc"], (info.x + 112, info.y + 30, info.w - 126, 120), 12, C.CRT_MID)
+        y = info.y + 150
+        fold = [p for p in s.unlocked_planets() if sim.is_fold(p.key)]
+        to_c = sum(1 for p in fold if sim.freight_dest(s, p.key) == "concord")
+        ui.text(surf, f"SECOND SKY DEPOTS  {len(fold)}", (info.x + 14, y), 13, C.WHITE, bold=True)
+        y += 20
+        ui.text(surf, f"routed to Concord: {to_c}    routed to Earth: {len(fold) - to_c}", (info.x + 14, y), 12,
+                C.CRT)
+        y += 20
+        drive = U.ENGINES[s.fleet["engine"]]["name"]
+        ok = s.fleet["engine"] >= U.FOLD_DRIVE
+        ui.text(surf, f"Fleet drives: {drive}" + ("" if ok else "  (Fold Drive needed)"), (info.x + 14, y), 12,
+                C.CRT if ok else C.RED)
+        y += 20
+        ui.text(surf, f"Goods sold on Aurelion: {s.totals.get('concord_sold', 0):,}", (info.x + 14, y), 12,
+                C.CRT_DIM)
+        y += 26
+        total = (sum(sim.concord_price(s, k) * n for k, n in vault.items())
+                 + sum(sim.concord_price(s, k, True) * n for k, n in ingots.items()))
+        if ui.button(surf, (info.x + 14, info.bottom - 46, info.w - 28, 32), f"SELL EVERYTHING  ~{fmt_num(total)} cr",
+                     enabled=bool(vault or ingots), color=C.TEAL, size=13, sound="coin"):
+            got = sum(sim.sell_concord(s, k, n) for k, n in list(vault.items()))
+            got += sum(sim.sell_concord(s, k, n, True) for k, n in list(ingots.items()))
+            s.notify(f"Concord Exchange cleared for {fmt_num(got)} cr", C.TEAL)
+        # concord voices: lore thread progress
+        lv = pygame.Rect(MAIN.x + 706, MAIN.y + 360, 336, MAIN.h - 360)
+        ui.panel(surf, lv, "VOICES OF THE CONCORD")
+        got_n, n_logs = sim.thread_progress(s, "concord")
+        ui.wrapped(surf, "The Vaskari trade in stories as readily as ore. Complete CONCORD contracts and the "
+                         "Speaker shares what the Concord remembers of humanity.",
+                   (lv.x + 14, lv.y + 20, lv.w - 28, 80), 12, C.CRT_MID)
+        ui.text(surf, f"transmissions received {got_n}/{n_logs}", (lv.x + 14, lv.y + 100), 13,
+                C.VIOLET if got_n else C.GREY, bold=True)
+        ui.bar(surf, (lv.x + 14, lv.y + 122, lv.w - 28, 8), got_n / max(1, n_logs), C.VIOLET)
 
     # ==================================================================================
     # WORKSHOP
@@ -696,22 +849,58 @@ class TerminalScene(Scene):
     # ==================================================================================
     # STAR MAP
     # ==================================================================================
+    def select_galaxy(self, gkey):
+        self.map_galaxy = gkey
+        ps = planets_in(gkey)
+        if ps and PLANET_BY_KEY[self.selected_planet].galaxy != gkey:
+            self.selected_planet = ps[0].key
+        self.app.audio.play("click")
+
     def tab_star_map(self, surf):
         ui = self.app.ui
         s = self.state
+        gal = GALAXY_BY_KEY[self.map_galaxy]
+        uni = gal["universe"]
+        charted = sim.galaxy_unlocked(s, gal["key"])
         mp = pygame.Rect(MAIN.x, MAIN.y + 14, 640, MAIN.h - 14)
-        ui.panel(surf, mp, "SOL SYSTEM // EXTRACTION LICENCES")
-        inner = mp.inflate(-4, -4)
-        ui.push_clip(surf, inner)
-        sun = (mp.x + 60, mp.centery)
-        pygame.draw.circle(surf, (60, 120, 220), sun, 16)
-        pygame.draw.circle(surf, (110, 200, 140), (sun[0] - 4, sun[1] - 3), 6)
-        ui.text(surf, "EARTH", (sun[0], sun[1] + 22), 12, C.CYAN, anchor="midtop", bold=True)
-        for i, p in enumerate(PLANETS):
-            _, (cx, cy), rx, ry = star_map_layout(i, self.t, mp)
+        ui.panel(surf, mp, f"{UNIVERSES[uni]['name']} // {gal['name'].upper()}", title_color=UNIVERSES[uni]["color"])
+        # galaxy tabs
+        x, y = mp.x + 10, mp.y + 14
+        gw = (mp.right - 10 - x) // 4 - 4
+        for g in galaxies_in(uni):
+            open_ = sim.galaxy_unlocked(s, g["key"])
+            label = g["name"].upper() if open_ else g["name"].upper() + " *"
+            if ui.button(surf, (x, y, gw, 26), label, size=10, selected=g["key"] == gal["key"],
+                         color=g["star"] if open_ else C.GREY,
+                         tooltip=[(g["name"], g["star"]), g["desc"]] + ([] if open_ else ["* jump licence required"])):
+                self.select_galaxy(g["key"])
+            x += gw + 4
+        area = pygame.Rect(mp.x + 4, mp.y + 48, mp.w - 8, mp.h - 52)
+        ui.push_clip(surf, area)
+        planets = planets_in(gal["key"])
+        orbit = pygame.Rect(area.x, area.y, area.w, area.h - 36)
+        sun = (orbit.x + 60, orbit.centery)
+        if gal["key"] == "sol":
+            pygame.draw.circle(surf, (60, 120, 220), sun, 16)
+            pygame.draw.circle(surf, (110, 200, 140), (sun[0] - 4, sun[1] - 3), 6)
+            ui.text(surf, "EARTH", (sun[0], sun[1] + 22), 12, C.CYAN, anchor="midtop", bold=True)
+        elif gal["key"] == "aurelian":
+            pygame.draw.circle(surf, (30, 90, 160), sun, 20)
+            pygame.draw.circle(surf, (90, 200, 255), (sun[0] - 5, sun[1] - 4), 9)
+            pygame.draw.circle(surf, (120, 230, 190), (sun[0] + 6, sun[1] + 5), 5)
+            ui.text(surf, "AURELION", (sun[0], sun[1] + 26), 12, HOMEWORLD["color"], anchor="midtop", bold=True)
+            hub = pygame.Rect(sun[0] - 24, sun[1] - 24, 48, 48)
+            if ui.hover(hub):
+                ui.tooltip([("Aurelion // Vaskari Concord", HOMEWORLD["color"]), HOMEWORLD["desc"]])
+        else:
+            glow = 0.8 + 0.2 * math.sin(self.t * 2)
+            pygame.draw.circle(surf, scale_color(gal["star"], 0.4), sun, 22)
+            pygame.draw.circle(surf, scale_color(gal["star"], glow), sun, 14)
+        for i, p in enumerate(planets):
+            _, (cx, cy), rx, ry = star_map_layout(i, self.t, orbit, len(planets))
             pygame.draw.ellipse(surf, (20, 40, 34), (sun[0] - rx, sun[1] - ry, rx * 2, ry * 2), 1)
             pd = s.planets[p.key]
-            size = 8 + p.tier * 3
+            size = 8 + (i + 1) * 3
             col = p.orbit_color if pd["unlocked"] else scale_color(p.orbit_color, 0.35)
             hit = pygame.Rect(cx - size - 6, cy - size - 6, size * 2 + 12, size * 2 + 12)
             if p.key == self.selected_planet:
@@ -725,36 +914,67 @@ class TerminalScene(Scene):
             if ui.clicked(hit):
                 self.selected_planet = p.key
                 self.app.audio.play("click")
+        if not charted:
+            ui.text(surf, "JUMP LICENCE REQUIRED", (area.centerx + 60, area.y + 30), 18, C.RED, anchor="center",
+                    bold=True)
         ui.pop_clip(surf)
-        # detail
+        # universe toggle / Fold progress
+        x, y = area.x + 8, area.bottom - 32
+        if s.fold_open:
+            for ukey, label in (("prime", "PRIME"), ("fold", "SECOND SKY")):
+                w = 80 if ukey == "prime" else 112
+                if ui.button(surf, (x, y, w, 26), label, size=11, selected=uni == ukey,
+                             color=UNIVERSES[ukey]["color"], tooltip=[(UNIVERSES[ukey]["name"],
+                                                                       UNIVERSES[ukey]["color"])]):
+                    self.select_galaxy(galaxies_in(ukey)[0]["key"])
+                x += w + 6
+            if uni == "fold":
+                ui.text(surf, "Second Sky: harder rock, leaner veins, fiercer storms", (x + 8, y + 7), 11,
+                        C.CRT_DIM)
+        else:
+            have, total = sim.prime_progress(s)
+            ui.text(surf, f"Prime worlds licensed {have}/{total}: license all {total} to open the Fold",
+                    (x + 2, y + 7), 12, C.CRT_DIM)
+        # detail panel
         p = PLANET_BY_KEY[self.selected_planet]
         pd = s.planets[p.key]
         d = pygame.Rect(MAIN.x + 656, MAIN.y + 14, 386, MAIN.h - 14)
         ui.panel(surf, d, p.name.upper(), title_color=p.orbit_color)
-        y = d.y + 18
+        y = d.y + 16
+        ui.text(surf, f"{gal['name'].upper()}  //  {'CHARTED' if charted else 'UNCHARTED'}", (d.x + 14, y), 12,
+                gal["star"] if charted else C.GREY, bold=True)
+        y += 20
         ui.text(surf, f"TIER {p.tier}   GRAVITY {p.gravity:.2f}g   AMBIENT {p.ambient}C", (d.x + 14, y), 13, C.WHITE)
+        y += 20
+        trip = f"{fmt_time(p.travel)} to {'Aurelion' if uni == 'fold' else 'Earth'}"
+        ui.text(surf, f"DEPTH {p.depth * C.METERS_PER_TILE} m   FREIGHT {trip}", (d.x + 14, y), 12, C.WHITE)
         y += 22
-        ui.text(surf, f"DEPTH {p.depth * C.METERS_PER_TILE} m   FREIGHT {fmt_time(p.travel)} one-way", (d.x + 14, y),
-                13, C.WHITE)
-        y += 26
-        y += ui.wrapped(surf, p.desc, (d.x + 14, y, d.w - 28, 60), 13, C.CRT_MID) + 8
+        y += ui.wrapped(surf, p.desc, (d.x + 14, y, d.w - 28, 60), 13, C.CRT_MID) + 6
         ui.text(surf, "HAZARDS", (d.x + 14, y), 12, C.RED, bold=True)
-        y += 18
+        y += 17
         for h in p.hazard_text:
             ui.text(surf, "- " + h, (d.x + 20, y), 12, C.AMBER)
-            y += 17
-        y += 8
+            y += 16
+        y += 6
         ui.text(surf, "ORE SURVEY", (d.x + 14, y), 12, C.CRT, bold=True)
-        y += 18
+        y += 17
         for entry in p.ores:
             o = ORE_BY_KEY[entry[0]]
             self.ore_chip(surf, d.x + 20, y + 2, o.key)
-            ui.text(surf, f"{o.name}  (T{o.tier}, {int(entry[1] * 100)}-{int(entry[2] * 100)}% depth)", (d.x + 36, y),
+            ui.text(surf, f"{o.name}  (T{o.tier}, {int(entry[1] * 100)}-{int(entry[2] * 100)}%)", (d.x + 36, y),
                     12, C.WHITE)
-            y += 17
+            y += 16
         y = d.bottom - 140
-        if pd["unlocked"]:
-            if ui.button(surf, (d.x + 14, y, d.w - 28, 46), f"DEPLOY RIG TO {p.name.upper()}", color=C.GOLD, size=16):
+        if not charted:
+            block = sim.galaxy_block(s, gal["key"])
+            cost = sim.jump_cost(s, gal["key"])
+            ui.wrapped(surf, f"Jump licence: {cost:,} cr." + (f" Blocked: {block}." if block else ""),
+                       (d.x + 14, y - 34, d.w - 28, 34), 12, C.RED if block else C.GOLD)
+            if ui.button(surf, (d.x + 14, y, d.w - 28, 46), f"BUY JUMP LICENCE: {gal['name'].upper()}",
+                         enabled=block is None, color=C.VIOLET, size=13):
+                self.result(sim.unlock_galaxy(s, gal["key"]))
+        elif pd["unlocked"]:
+            if ui.button(surf, (d.x + 14, y, d.w - 28, 46), f"DEPLOY RIG TO {p.name.upper()}", color=C.GOLD, size=15):
                 self.deploy(p.key)
             if self.confirm == ("reroll", p.key):
                 if ui.button(surf, (d.x + 14, y + 56, d.w - 28, 32), "CONFIRM: ABANDON CURRENT DIG SITE",
@@ -956,22 +1176,24 @@ class TerminalScene(Scene):
             intro = ("Data recovered from the megastructure ruins is stored here.\n\n"
                      "- Amber screens inside ruins are ARCHIVE CACHES: drill them to recover a log.\n"
                      "- Ordinary ruin plating occasionally yields a decodable data fragment.\n"
-                     "- Calibrating sub-surface relays for SIGNAL-79 unlocks its transmissions.\n\n"
+                     "- Calibrating sub-surface relays for SIGNAL-79 unlocks its transmissions.\n"
+                     "- Concord contracts in the Second Sky carry Vaskari transmissions.\n\n"
                      "Encrypted audio records must be decrypted before playback. Completing a thread "
                      "recovers a relic.")
-            ui.wrapped(surf, intro, (right.x + 20, right.y + 24, right.w - 40, 300), 14, C.CRT_MID)
-            y = right.y + 280
+            y = right.y + 20 + ui.wrapped(surf, intro, (right.x + 20, right.y + 20, right.w - 40, 260), 13,
+                                          C.CRT_MID) + 10
+            step = min(70, (right.bottom - 10 - y) // max(1, len(THREAD_ORDER)))
             for thread in THREAD_ORDER:
                 th = THREADS[thread]
                 have, total = sim.thread_progress(s, thread)
                 relic = U.RELICS[th["reward"]][0]
                 got = th["reward"] in s.relics
                 ui.text(surf, f"{th['name']}  {have}/{total}", (right.x + 20, y), 14, th["color"], bold=True)
-                ui.text(surf, th["blurb"], (right.x + 20, y + 20), 12, C.GREY)
-                ui.text(surf, ("RELIC RECOVERED: " if got else "Thread reward: ") + relic, (right.x + 20, y + 38),
+                ui.bar(surf, (right.x + 420, y + 6, 186, 8), have / total, th["color"])
+                ui.text(surf, th["blurb"], (right.x + 20, y + 18), 12, C.GREY)
+                ui.text(surf, ("RELIC RECOVERED: " if got else "Thread reward: ") + relic, (right.x + 20, y + 33),
                         12, C.VIOLET if got else C.CRT_DIM)
-                ui.bar(surf, (right.x + 400, y + 6, 200, 8), have / total, th["color"])
-                y += 70
+                y += step
             return
         th = THREADS[log["thread"]]
         ui.panel(surf, right, th["name"], title_color=th["color"])
@@ -1044,9 +1266,14 @@ class TerminalScene(Scene):
         ui = self.app.ui
         art = self.app.get_tile_art("luna")
         lst = pygame.Rect(MAIN.x, MAIN.y + 14, 300, MAIN.h - 14)
-        ui.panel(surf, lst, "ORE CATALOGUE")
+        ui.panel(surf, lst, f"ORE CATALOGUE  ({len(ORES)})")
+        area = pygame.Rect(lst.x + 8, lst.y + 12, lst.w - 16, lst.h - 20)
+        off = ui.scroll("codex", area, len(ORES) * 44)
+        ui.push_clip(surf, area)
         for i, o in enumerate(ORES):
-            r = pygame.Rect(lst.x + 10, lst.y + 14 + i * 44, lst.w - 20, 40)
+            r = pygame.Rect(area.x + 2, area.y + 2 + i * 44 - off, area.w - 14, 40)
+            if r.bottom < area.y or r.y > area.bottom:
+                continue
             sel = i == self.codex_sel
             if sel or ui.hover(r):
                 pygame.draw.rect(surf, (18, 36, 30), r)
@@ -1054,11 +1281,12 @@ class TerminalScene(Scene):
                 pygame.draw.rect(surf, C.CRT_MID, r, 1)
             surf.blit(art.ores[i][0], (r.x + 4, r.y + 4))
             ui.text(surf, o.name, (r.x + 44, r.y + 4), 14, C.WHITE)
-            ui.text(surf, f"Tier {o.tier}" + ("  // salvage" if o.salvage else ""), (r.x + 44, r.y + 21), 11,
-                    C.TIER_COLORS.get(o.tier, C.WHITE))
+            tag = "  // salvage" if o.salvage else ("  // SECOND SKY" if o.universe == "fold" else "")
+            ui.text(surf, f"Tier {o.tier}" + tag, (r.x + 44, r.y + 21), 11, C.TIER_COLORS.get(o.tier, C.WHITE))
             if ui.clicked(r):
                 self.codex_sel = i
                 self.app.audio.play("click")
+        ui.pop_clip(surf)
         o = ORES[self.codex_sel]
         d = pygame.Rect(MAIN.x + 316, MAIN.y + 14, 726, MAIN.h - 14)
         ui.panel(surf, d, o.name.upper(), title_color=o.accent)
@@ -1070,16 +1298,20 @@ class TerminalScene(Scene):
         ui.text(surf, f"TIER {o.tier}", (x, y), 16, C.TIER_COLORS.get(o.tier, C.WHITE), bold=True)
         y += 24
         weight = f"{o.weight:+g} t per unit" if o.weight < 0 else f"{o.weight:g} t per unit"
-        ui.text(surf, f"Base value {o.value} cr   //   {weight}", (x, y), 13, C.GOLD)
+        ui.text(surf, f"Base value {o.value:,} cr   //   {weight}", (x, y), 13, C.GOLD)
         y += 20
         if o.ingot:
             ui.text(surf, f"Refines into: {o.ingot}", (x, y), 13, C.TEAL)
         y += 20
+        if o.universe == "fold":
+            ui.text(surf, f"Second Sky material: Earth pays {EARTH_XENO_PRICE:.0f}x the Concord rate", (x, y), 13,
+                    C.VIOLET)
+            y += 20
         found = [p.name for p in PLANETS if any(e[0] == o.key for e in p.ores)]
         if o.salvage:
             found = ["Megastructure ruins (all worlds)"]
-        ui.text(surf, "Found on: " + ", ".join(found), (x, y), 13, C.WHITE)
-        y = d.y + 176
+        ui.wrapped(surf, "Found on: " + ", ".join(found), (x, y, d.right - x - 20, 40), 13, C.WHITE)
+        y = d.y + 186
         for head, body, col in (("VISUAL / PHYSICAL STATE", o.visual, C.CRT),
                                 ("MINING MECHANISM / HAZARD", o.hazard, C.AMBER),
                                 ("PRIMARY EARTH APPLICATION & UPGRADE USE", o.application, C.CYAN)):
@@ -1087,5 +1319,5 @@ class TerminalScene(Scene):
             y += 20
             y += ui.wrapped(surf, body, (d.x + 20, y, d.w - 40, 120), 14, C.WHITE) + 16
         # controls reminder
-        ui.text(surf, "Terminal hotkeys: 1-8 tabs  |  C constellation  |  ESC return to rig", (d.x + 20, d.bottom - 28),
+        ui.text(surf, "Terminal hotkeys: 1-9 tabs  |  C constellation  |  ESC return to rig", (d.x + 20, d.bottom - 28),
                 12, C.CRT_DIM)
