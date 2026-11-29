@@ -23,6 +23,7 @@ class ConstellationScene(Scene):
         super().__init__(app)
         self.state = app.state
         self.meta = meta
+        self.music_mood = "cosmos"
         self.tree = get_meta() if meta else get_tree()
         self.zoom = 1.0 if meta else 0.62
         self.cam_x, self.cam_y = 0.0, 0.0

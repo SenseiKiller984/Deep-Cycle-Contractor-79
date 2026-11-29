@@ -128,12 +128,16 @@ class App:
     # -- world caches -------------------------------------------------------------------
     def get_terrain(self, key):
         from .data.planets import PLANET_BY_KEY
+        from .world.structures import seat_all, unseat
         from .world.terrain import generate
         t = self.terrain_cache.get(key)
         if t is None:
             st = self.state.stats()
             seed = random.randrange(1, 2 ** 30)
             t = generate(PLANET_BY_KEY[key], seed, richness=st.ore_richness)
+            structs = self.state.planets[key].setdefault("structures", [])
+            unseat(structs)
+            seat_all(t, structs)
             self.terrain_cache[key] = t
         return t
 
@@ -173,8 +177,8 @@ class App:
         except pygame.error:
             pass
 
-    def set_volume(self, v):
-        self.settings["master_volume"] = round(max(0.0, min(1.0, v)), 2)
+    def set_volume(self, v, key="master_volume"):
+        self.settings[key] = round(max(0.0, min(1.0, v)), 2)
         paths.save_settings(self.settings)
 
     def save_game(self):
@@ -223,6 +227,9 @@ class App:
                     self.autosave_t = 0
                     self.save_game()
             scene = self.scene
+            if self.audio.music is not None:
+                self.audio.music.set_mood(getattr(scene, "music_mood", "terminal"))
+            self.audio.update(dt, budget=0.002 if self.fast else 0.004)
             scene.handle(events)
             scene.update(dt)
             scene.draw(self.screen)

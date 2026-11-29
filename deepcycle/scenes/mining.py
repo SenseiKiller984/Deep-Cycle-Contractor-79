@@ -7,13 +7,16 @@ import pygame
 
 from .. import config as C
 from .. import sim
+from ..data import upgrades as U
 from ..data.ores import ORE_BY_KEY, ORE_INDEX, ORES
 from ..data.planets import PLANET_BY_KEY
 from ..ui import fmt_num, lerp_color, scale_color
+from ..world import structures as STR
+from ..world.drones import DroneSwarm
 from ..world.effects import Beams, Floaters, Particles
 from ..world.rig import Rig
-from ..world.terrain import (AIR, BASE_HARDNESS, BEDROCK, DEEP, GAS, LAVA, ORE0, PAD, PAD_HALF, RELAY, ROCK, RUIN,
-                             SKY_ROWS, SOFT, SOIL, UNDRILLABLE, is_ore, ore_of)
+from ..world.terrain import (AIR, ARCHIVE, BASE_HARDNESS, BEDROCK, DEEP, FOUNDATION, GAS, LAVA, ORE0, PAD, PAD_HALF,
+                             PROTECTED, RELAY, ROCK, RUIN, SKY_ROWS, SOFT, SOIL, UNDRILLABLE, is_ore, ore_of)
 from .base import KEYS_DOWN, KEYS_LEFT, KEYS_RIGHT, KEYS_UP, Scene
 
 T = C.TILE
@@ -28,7 +31,13 @@ SHATTER_RADIUS = 10
 SHATTER_COOLDOWN = 8.0
 
 TILE_COLORS = {SOIL: None, ROCK: None, DEEP: None, BEDROCK: (30, 28, 34), LAVA: (230, 90, 20), GAS: (120, 170, 80),
-               RUIN: (50, 200, 180), RELAY: (90, 230, 255), PAD: (230, 190, 50)}
+               RUIN: (50, 200, 180), RELAY: (90, 230, 255), PAD: (230, 190, 50), ARCHIVE: (255, 176, 60),
+               FOUNDATION: (150, 152, 156)}
+
+SHORT_ORE = {"iron": "Ferrite", "silicon": "Silicon", "ice": "Water", "titanium": "Ti-V", "pyro": "Pyro",
+             "graviton": "Graviton", "cryo": "Cryo", "biomerc": "Bio-Merc", "chrono": "Chrono",
+             "darkmatter": "Dark Mtr", "neutronium": "Neutronium"}
+BUILD_KEYS = {pygame.K_1: "refinery", pygame.K_2: "driver", pygame.K_3: "battery", pygame.K_4: "gate"}
 
 
 def chrono_present(t, x, y):
@@ -40,6 +49,7 @@ class MiningScene(Scene):
     def __init__(self, app, planet_key):
         super().__init__(app)
         self.state = app.state
+        self.audio = app.audio
         self.pk = planet_key
         self.planet = PLANET_BY_KEY[planet_key]
         self.terrain = app.get_terrain(planet_key)
@@ -47,6 +57,8 @@ class MiningScene(Scene):
         self.pd = self.state.planets[planet_key]
         self.pd["visited"] = True
         self.state.last_planet = planet_key
+        self.state.field_planet = planet_key
+        self.music_mood = planet_key
         self.rng = random.Random()
         self.t = 0.0
         self.time_scale = 1.0
@@ -80,8 +92,18 @@ class MiningScene(Scene):
         self.recall_confirm = False
         self.minimap = None
         self._light_cache = {}
+        self.build_mode = False
+        self.build_kind = "refinery"
+        self.demolish_armed = None
+        self.battery_link = False
+        self.drill_variant = None
+        self.fire_t = {}
+        self._driver_fired = self.pd.get("driver_fired", 0)
+        self._gate_moved = (self.pd.get("gate") or {}).get("moved", 0)
         self.sync_relays()
+        STR.seat_all(self.terrain, self.structures)   # anything registered since the terrain was made
         self.spawn_rig(full=True)
+        self.swarm = DroneSwarm(self, self.state.drones["assigned"].get(planet_key, 0))
         self.cam_x = self.rig.x - C.SCREEN_W / 2
         self.cam_y = self.rig.y - C.SCREEN_H * 0.45
         self._build_sky()
@@ -100,6 +122,13 @@ class MiningScene(Scene):
         if self.st.has("gear:thermal") and a > 20:
             a = 20
         return a
+
+    def depot_point(self):
+        return (self.terrain.pad_x + PAD_HALF) * T - 8, SKY_ROWS * T - 70
+
+    @property
+    def structures(self):
+        return self.pd.setdefault("structures", [])
 
     def spawn_rig(self, full=False):
         x = self.terrain.pad_x * T + T / 2
@@ -176,6 +205,22 @@ class MiningScene(Scene):
                 if e.key == pygame.K_ESCAPE:
                     self.paused = False
                     self.recall_confirm = False
+                continue
+            if self.build_mode:
+                if e.key in (pygame.K_ESCAPE, pygame.K_b):
+                    self.build_mode = False
+                    continue
+                if e.key in BUILD_KEYS:
+                    self.build_kind = BUILD_KEYS[e.key]
+                    self.app.audio.play("click")
+                    continue
+                if e.key in (pygame.K_x, pygame.K_DELETE):
+                    self.try_demolish()
+                    continue
+            if e.key == pygame.K_b and not self.rig.dead:
+                self.build_mode = True
+                self.demolish_armed = None
+                self.app.audio.play("click")
                 continue
             if e.key == pygame.K_ESCAPE:
                 self.paused = True
@@ -343,7 +388,7 @@ class MiningScene(Scene):
                 if (x - cx) ** 2 + (y - cy) ** 2 > radius_tiles ** 2:
                     continue
                 t = tr.get(x, y)
-                if t in (BEDROCK, PAD, RELAY, AIR) or y < 1:
+                if t in PROTECTED or y < 1:
                     continue
                 if is_ore(t) and not destroy_ore:
                     continue
@@ -435,8 +480,18 @@ class MiningScene(Scene):
                 self.graviton_event(tx, ty)
             if st.has("ks:shatterpoint") and self.shatter_cd <= 0:
                 self.shatterpoint(tile, tx, ty)
+        elif tile == ARCHIVE:
+            log = sim.recover_log(self.state, self.pk)
+            self.particles.burst(cx, cy, (255, 180, 70), 24, 160, 1.0, 3, 60, glow=True)
+            if log:
+                self.floaters.add(cx, cy - 18, f"LOG RECOVERED: {log['title'].upper()}", (255, 190, 90), 2.4, 15)
+            else:
+                self.collect("datacore", 1, cx, cy)
+                self.floaters.add(cx, cy - 30, "ARCHIVE ALREADY READ", C.GREY, 1.6)
         elif tile == RUIN:
-            if self.rng.random() < 0.22:
+            if self.rng.random() < 0.03 and sim.recover_log(self.state, self.pk):
+                self.floaters.add(cx, cy - 18, "DATA FRAGMENT DECODED", (255, 190, 90), 2.0, 14)
+            elif self.rng.random() < 0.22:
                 self.collect("datacore", 1, cx, cy)
             else:
                 self.collect("scrap", 1 + (self.rng.random() < 0.3), cx, cy)
@@ -488,9 +543,12 @@ class MiningScene(Scene):
         tr = self.terrain
         rr = rig.rect().inflate(4, 4)
         moved = 0
+        keep_clear = STR.footprint_cells(self.structures)
         for y in range(ty - 3, ty + 4):
             for x in range(tx - 3, tx + 4):
                 if (x - tx) ** 2 + (y - ty) ** 2 > 9 or tr.get(x, y) != AIR or y <= tr.surface[max(0, min(tr.w - 1, x))]:
+                    continue
+                if (x, y) in keep_clear:
                     continue
                 if rr.colliderect(pygame.Rect(x * T, y * T, T, T)):
                     continue
@@ -579,8 +637,9 @@ class MiningScene(Scene):
             tr.dirty.clear()
         # audio loops
         rig = self.rig
-        app.audio.loop("drill", rig.drilling and not rig.dead, 0.35)
-        app.audio.loop("thrust", rig.thrusting and not rig.dead, 0.3)
+        self.swarm.update(dt)
+        self.update_outpost(dt)
+        self.update_audio()
         sim.check_conditions(self.state, self.pk, rig.heat / self.st.max_heat, rig.hull / self.st.max_hull)
 
     def update_rig(self, dt):
@@ -696,6 +755,8 @@ class MiningScene(Scene):
             else:
                 rig.drilling = True
                 rig.drill_dir = want
+                h = self.hardness(tile)
+                self.drill_variant = 0 if h < 0.45 else 1 if h < 0.8 else 2 if h < 1.3 else 3 if h < 2.5 else 4
                 if rig.drill_target != (tx, ty):
                     rig.drill_target = (tx, ty)
                     rig.drill_progress = 0.0
@@ -730,6 +791,7 @@ class MiningScene(Scene):
                             rig.ricochet_t = 0
                             rig.vx -= want[0] * 140
                             self.damage(1.5, quiet=True)
+                            self.app.audio.play("clank", 0.5)
                             self.particles.burst(tx * T + 16 - want[0] * 16, ty * T + 16 - want[1] * 16,
                                                  (255, 240, 180), 8, 220, 0.3, 2, 0, glow=True)
                             self.floaters.add(rig.x, rig.y - 30, "RICOCHET - NEED PERCUSSION HEAD", C.AMBER, 0.8)
@@ -820,6 +882,203 @@ class MiningScene(Scene):
             self.service(dt)
         self.was_on_pad = self.on_pad
         tr.reveal(cx, cy, 4 + int(2 * st["light_radius"]))
+
+    # ==================================================================================
+    # surface outposts, audio director, build mode
+    # ==================================================================================
+    def update_outpost(self, dt):
+        rig = self.rig
+        st = self.st
+        link = False
+        if not rig.dead:
+            for s in self.structures:
+                if s["kind"] != "battery" or s.get("y") is None:
+                    continue
+                bx, by = STR.center_px(s)
+                if math.hypot(rig.x - bx, rig.y - by) < U.BATTERY_RANGE * T:
+                    link = True
+                    rig.energy = min(st.max_energy, rig.energy + U.BATTERY_CHARGE * dt)
+                    if self.rng.random() < 0.3:
+                        self.beams.add(bx + self.rng.uniform(-10, 10), by - 22, rig.x, rig.y, (150, 255, 200), 0.12)
+        if link and not self.battery_link:
+            self.floaters.add(rig.x, rig.y - 30, "BATTERY LINK - RECHARGING", (150, 255, 200))
+            self.app.audio.play("battery", 0.5)
+        self.battery_link = link
+        # mass-driver launches mirror the simulation's pod counter
+        fired = self.pd.get("driver_fired", 0)
+        drivers = [i for i, s in enumerate(self.structures) if s["kind"] == "driver" and s.get("y") is not None]
+        if fired > self._driver_fired and drivers:
+            i = self.rng.choice(drivers)
+            if self.fire_t.get(i, 0) <= 0:
+                self.fire_t[i] = 1.0
+                s = self.structures[i]
+                tip_x, tip_y = s["x"] * T + 2 * T + 18, s["y"] * T + 2
+                self.particles.burst(tip_x, tip_y, (255, 240, 200), 8, 300, 0.6, 2, -150, angle=-1.1, spread=0.5,
+                                     glow=True)
+                if self.on_screen(tip_x, tip_y):
+                    self.app.audio.play("launch", 0.15)
+        self._driver_fired = fired
+        for i in list(self.fire_t):
+            self.fire_t[i] -= dt * 1.5
+            if self.fire_t[i] <= 0:
+                del self.fire_t[i]
+        # refinery smoke while there is ore to smelt
+        raw = any(not sim.is_ingot_key(k) and ORE_BY_KEY[k].ingot for k in self.pd["depot"])
+        for s in self.structures:
+            if s["kind"] == "refinery" and s.get("y") is not None and raw and self.rng.random() < dt * 6:
+                self.particles.burst(s["x"] * T + 16, s["y"] * T - 14, (110, 110, 116), 1, 30, 2.0, 5, -40,
+                                     angle=-1.57, spread=0.6)
+        # gate intake: ore streams into the ring
+        gate = self.pd.get("gate")
+        if gate:
+            moved = gate.get("moved", 0)
+            gs = next((s for s in self.structures if s["kind"] == "gate" and s.get("y") is not None), None)
+            if moved > self._gate_moved and gs:
+                gx, gy = STR.center_px(gs)
+                dx, dy = self.depot_point()
+                self.beams.add(dx, dy, gx, gy - 6, (180, 120, 255), 0.25)
+            self._gate_moved = moved
+
+    def on_screen(self, x, y, margin=80):
+        return -margin < x - self.cam_x < C.SCREEN_W + margin and -margin < y - self.cam_y < C.SCREEN_H + margin
+
+    def update_audio(self):
+        a = self.app.audio
+        rig = self.rig
+        alive = not rig.dead and not self.paused
+        a.drill(self.drill_variant if (rig.drilling and alive) else None)
+        a.loop("thrust", rig.thrusting and alive, 0.3)
+        heat = rig.heat / self.st.max_heat if alive else 0.0
+        a.loop("klaxon_fast", heat > 0.93, 0.45)
+        a.loop("klaxon", 0.82 < heat <= 0.93, 0.4)
+        gate = self.pd.get("gate")
+        band, vol = None, 0.0
+        gs = next((s for s in self.structures if s["kind"] == "gate" and s.get("y") is not None), None)
+        if gate and gs and alive and gate.get("level", 0) > 0:
+            gx, gy = STR.center_px(gs)
+            vol = max(0.0, 1 - math.hypot(rig.x - gx, rig.y - gy) / (16 * T)) * 0.5
+            band = 2 if gate.get("offline", 0) > 0 else gate.get("band", 0)
+        for b in range(3):
+            a.loop(f"gate_hum{b}", band == b and vol > 0.02, vol)
+        if a.music:
+            a.music.set_depth(self.terrain.depth_frac(int(rig.y // T)))
+            a.music.set_tension(max(0.0, (heat - 0.6) / 0.4))
+
+    def hovered_structure(self):
+        mx, my = self.app.ui.mouse
+        return STR.structure_at(self.structures, int((mx + self.cam_x) // T), int((my + self.cam_y) // T))
+
+    def try_demolish(self):
+        s = self.hovered_structure()
+        if s is None:
+            self.floaters.add(self.rig.x, self.rig.y - 30, "HOVER A STRUCTURE TO DEMOLISH", C.GREY)
+            return
+        if self.demolish_armed is not s:
+            self.demolish_armed = s
+            self.floaters.add(self.rig.x, self.rig.y - 30, "PRESS X AGAIN TO CONFIRM DEMOLITION", C.AMBER)
+            return
+        ok, msg = sim.demolish_structure(self.state, self.pk, s)
+        self.demolish_armed = None
+        if ok:
+            cx, cy = STR.center_px(s)
+            self.particles.burst(cx, cy, (120, 120, 130), 40, 260, 1.2, 5, 400)
+            self.shake = max(self.shake, 8)
+            self.app.audio.play("demolish", 0.7)
+            self.state.notify(msg, C.AMBER)
+
+    def draw_structures(self, surf, cam_x, cam_y):
+        gate = self.pd.get("gate")
+        has_raw = any(not sim.is_ingot_key(k) and ORE_BY_KEY[k].ingot for k in self.pd["depot"])
+        for i, s in enumerate(self.structures):
+            if s.get("y") is None:
+                continue
+            px, py = s["x"] * T - cam_x, s["y"] * T - cam_y
+            w, h = STR.size(s["kind"])
+            if px > C.SCREEN_W + 60 or px + w * T < -60 or py > C.SCREEN_H + 60 or py + h * T < -160:
+                continue
+            info = {"active": bool(self.pd["depot"]) if s["kind"] == "driver" else has_raw,
+                    "fire": self.fire_t.get(i, 0.0), "gate": gate, "charging": self.battery_link}
+            STR.draw(surf, s, px, py, self.t, info)
+            if s is self.demolish_armed:
+                pygame.draw.rect(surf, C.RED, (px - 2, py - 2, w * T + 4, h * T + 4), 2)
+
+    def draw_build(self, surf):
+        ui = self.app.ui
+        tr = self.terrain
+        kind = self.build_kind
+        spec = U.STRUCTURES[kind]
+        w, h = STR.size(kind)
+        pal = pygame.Rect(C.SCREEN_W // 2 - 470, C.SCREEN_H - 122, 940, 86)
+        over_palette = pal.collidepoint(ui.mouse)
+        # placement ghost
+        if not over_palette and not self.rig.dead:
+            x0 = int((ui.mouse[0] + self.cam_x) // T) - w // 2
+            ok, reason, g = STR.check_site(tr, self.structures, kind, x0, self.rig.rect())
+            block = sim.placement_block(self.state, self.pk, kind)
+            if ok and block:
+                ok, reason = False, block
+            if g is None:
+                cols = range(max(1, x0), min(tr.w - 1, x0 + w))
+                g = min((STR.top_solid(tr, c) for c in cols), default=SKY_ROWS)
+            px, py = x0 * T - self.cam_x, (g - h) * T - self.cam_y
+            color = (90, 255, 140) if ok else (255, 90, 80)
+            STR.draw(surf, {"kind": kind}, px, py, self.t,
+                     {"active": True, "gate": {"level": 1, "stability": 100.0}}, ghost=color)
+            pygame.draw.line(surf, color, (px, py + h * T + 2), (px + w * T, py + h * T + 2), 3)
+            ui.text(surf, spec["name"].upper() if ok else reason.upper(), (px + w * T / 2, py - 30), 13, color,
+                    anchor="center", bold=True)
+            if ui.click and not pal.collidepoint(ui.click):
+                ui.click = None
+                if ok:
+                    placed, msg = sim.place_structure(self.state, self.pk, kind, x0)
+                    if placed:
+                        STR.place(tr, self.structures[-1], g)
+                        cx, cy = STR.center_px(self.structures[-1])
+                        self.particles.burst(cx, cy + h * T / 2, (200, 190, 170), 40, 220, 1.0, 4, 300)
+                        self.shake = max(self.shake, 5)
+                        self.app.audio.play("build", 0.7)
+                        self.state.notify(msg, C.GOLD)
+                else:
+                    self.app.audio.play("error")
+        if ui.rclick:
+            ui.rclick = None
+            self.build_mode = False
+        hs = self.hovered_structure()
+        if hs is not None:
+            hx, hy = hs["x"] * T - self.cam_x, hs["y"] * T - self.cam_y
+            hw, hh = STR.size(hs["kind"])
+            pygame.draw.rect(surf, C.AMBER, (hx - 3, hy - 3, hw * T + 6, hh * T + 6), 1)
+            refund = int(U.STRUCTURES[hs["kind"]]["cost"][0] * 0.5)
+            ui.text(surf, f"[X] DEMOLISH (+{refund:,} cr)", (hx + hw * T / 2, hy + hh * T + 10), 12, C.AMBER,
+                    anchor="center", bold=True)
+        # palette
+        self._hud_panel(surf, pal, 225)
+        ui.text(surf, "BUILD MODE  //  click: place   1-4: select   X: demolish   B / ESC / right-click: exit",
+                (pal.centerx, pal.y - 20), 13, C.GOLD, anchor="center", bold=True)
+        for i, k in enumerate(U.STRUCT_ORDER):
+            sp = U.STRUCTURES[k]
+            r = pygame.Rect(pal.x + 8 + i * 233, pal.y + 8, 225, 70)
+            sel = k == kind
+            block = sim.placement_block(self.state, self.pk, k)
+            pygame.draw.rect(surf, (30, 40, 24) if sel else (10, 18, 18), r)
+            pygame.draw.rect(surf, C.GOLD if sel else C.CRT_DIM, r, 2 if sel else 1)
+            ui.text(surf, f"{i + 1} {sp['name'].upper()}", (r.x + 8, r.y + 6), 13, C.WHITE if sel else C.CRT,
+                    bold=True)
+            ui.text(surf, f"{sim.structure_count(self.pd, k)}/{sp['max']}", (r.right - 8, r.y + 6), 12, C.GREY,
+                    anchor="topright")
+            credits, mats = sp["cost"]
+            ui.text(surf, f"{fmt_num(credits)} cr", (r.x + 8, r.y + 25), 12,
+                    C.GOLD if self.state.credits >= credits else C.RED)
+            mat_text = ", ".join(f"{n} {SHORT_ORE.get(m, m)}" for m, n in mats.items()) + " ingots"
+            enough = all(self.state.ingots.get(m, 0) >= n for m, n in mats.items())
+            ui.text(surf, mat_text, (r.x + 8, r.y + 40), 11, C.CRT if enough else C.RED)
+            ui.text(surf, block.upper() if block else "READY", (r.x + 8, r.y + 54), 10,
+                    C.RED if block else C.GREEN)
+            if ui.hover(r):
+                ui.tooltip([(sp["name"], C.GOLD), sp["desc"], f"Footprint {sp['w']}x{sp['h']} tiles, surface only."])
+            if ui.clicked(r):
+                self.build_kind = k
+                self.app.audio.play("click")
 
     def thermal_detonation(self):
         rig = self.rig
@@ -997,6 +1256,8 @@ class MiningScene(Scene):
         self.draw_lighting(surf, cam_x, cam_y)
         self.draw_overlays(surf)
         self.draw_hud(surf)
+        if self.build_mode and not self.paused and not self.show_help:
+            self.draw_build(surf)
         if self.show_contracts:
             self.draw_contracts(surf)
         if self.show_help:
@@ -1108,6 +1369,7 @@ class MiningScene(Scene):
             pulse = 0.75 + 0.25 * math.sin(t_now * 3 + gx * 0.05)
             g = art.glow(col, int(r * pulse) // 2 * 2 + 2)
             surf.blit(g, (gx - g.get_width() // 2, gy - g.get_height() // 2), special_flags=pygame.BLEND_ADD)
+        self.draw_structures(surf, cam_x, cam_y)
         self.draw_base(surf, cam_x, cam_y)
         # scan markers
         if self.scan_t > 0:
@@ -1125,6 +1387,7 @@ class MiningScene(Scene):
                 bx, by = rig.x - cam_x - 14, rig.top - cam_y - 9
                 pygame.draw.rect(surf, (20, 20, 20), (bx, by, 28, 4))
                 pygame.draw.rect(surf, C.CRT, (bx, by, int(28 * min(1, rig.drill_progress)), 4))
+        self.swarm.draw(surf, cam_x, cam_y, self.t, self.app.get_glow)
         for m in self.meteors:
             pygame.draw.circle(surf, (255, 220, 160), (int(m[0] - cam_x), int(m[1] - cam_y)), 4)
         self.beams.draw(surf, cam_x, cam_y)
@@ -1154,29 +1417,6 @@ class MiningScene(Scene):
             lx = (tr.pad_x + side) * T + 16 - cam_x
             on = int(self.t * 3 + side) % 2 == 0
             pygame.draw.circle(surf, (255, 220, 80) if on else (90, 70, 30), (int(lx), int(gy - 2)), 3)
-        # mass driver / gate structures on the left of the pad
-        lx = (tr.pad_x - PAD_HALF) * T - cam_x + 20
-        if self.pd.get("driver"):
-            pygame.draw.polygon(surf, (110, 116, 126), [(lx, gy), (lx + 10, gy), (lx + 60, gy - 120), (lx + 52, gy - 124)])
-            pygame.draw.line(surf, (200, 220, 255), (lx + 5, gy - 4), (lx + 56, gy - 120), 1)
-        gate = self.pd.get("gate")
-        if gate:
-            cx, cy = lx + 26, gy - 70
-            col = (180, 120, 255) if gate.get("offline", 0) <= 0 else (90, 60, 90)
-            pygame.draw.circle(surf, (60, 60, 70), (int(cx), int(cy)), 40, 8)
-            if gate.get("level", 0) > 0 and gate.get("offline", 0) <= 0:
-                r = 30 + 3 * math.sin(self.t * 4)
-                pygame.draw.circle(surf, col, (int(cx), int(cy)), int(r), 3)
-                pygame.draw.circle(surf, scale_color(col, 0.5), (int(cx), int(cy)), int(r * 0.6), 2)
-        # drones assigned here
-        n = min(10, self.state.drones["assigned"].get(self.pk, 0))
-        for i in range(n):
-            a = self.t * 0.8 + i * 2 * math.pi / max(1, n)
-            dx = (tr.pad_x * T + 16 - cam_x) + math.cos(a) * (70 + 10 * (i % 3))
-            dy = gy - 70 + math.sin(a * 1.3) * 22
-            pygame.draw.rect(surf, (180, 190, 200), (dx - 4, dy - 2, 8, 4))
-            pygame.draw.line(surf, (120, 130, 140), (dx - 6, dy - 3), (dx + 6, dy - 3))
-            surf.fill((80, 160, 255), (int(dx) - 1, int(dy) + 2, 2, 2))
 
     def _light_mask(self, radius, strength=255):
         key = (radius, strength)
@@ -1320,6 +1560,10 @@ class MiningScene(Scene):
                 (C.SCREEN_W - 16, 34), 13, C.CYAN, anchor="topright")
         self.draw_minimap(surf, pygame.Rect(C.SCREEN_W - 160, 54, 148, 196))
         self.draw_tracker(surf, pygame.Rect(C.SCREEN_W - 300, 258, 288, 150))
+        if self.swarm.count:
+            c = self.swarm.counts()
+            ui.text(surf, f"DRONES  {c['field']} in the field  //  {c['bay']} docked  //  {self.swarm.deposited} "
+                          f"units hauled", (14, C.SCREEN_H - 50), 12, (120, 190, 255))
         # bottom: abilities
         y = C.SCREEN_H - 30
         x = 12
@@ -1328,6 +1572,7 @@ class MiningScene(Scene):
             ("E", "ANCHOR", True, "ON" if rig.anchored else ""),
             ("F", "SCAN", st.has("gear:scanner") and self.scan_t <= 0, "" if st.has("gear:scanner") else "N/A"),
             ("J", "JETTISON", bool(rig.cargo), ""),
+            ("B", "BUILD", not rig.dead, ""),
             ("TAB", "CONTRACTS", True, ""),
             ("H", "HELP", True, ""),
         ]
@@ -1352,7 +1597,7 @@ class MiningScene(Scene):
             k = 0.7 + 0.3 * math.sin(self.t * 5)
             ui.text(surf, prompt[0], (C.SCREEN_W / 2, C.SCREEN_H - 64), 18, scale_color(prompt[1], k),
                     anchor="center", bold=True)
-        if self.service_note_t > 0 and self.service_cost_acc > 0:
+        if self.service_note_t > 0 and self.service_cost_acc >= 1:
             ui.text(surf, f"PAD SERVICE: repair & recharge -{int(self.service_cost_acc)} cr",
                     (C.SCREEN_W / 2, C.SCREEN_H - 40), 13, C.AMBER, anchor="center")
         elif self.service_note_t <= 0:
@@ -1432,6 +1677,7 @@ class MiningScene(Scene):
             ("F", "sonar scan (needs Deep Scanner from the Workshop)"),
             ("J", "jettison the heaviest cargo stack"),
             ("C (hold)", "calibrate a sub-surface relay"),
+            ("B", "build mode: place surface outposts (refinery, mass driver, battery, gate)"),
             ("TAB", "active contracts      H  this manual      ESC  pause / emergency recall"),
             ("ENTER on the pad", "uplink to the Earth Command terminal"),
         ]
@@ -1445,7 +1691,9 @@ class MiningScene(Scene):
                 "uplink and dispatch freighters (LOGISTICS) to haul the depot to Earth -> refine, sell or "
                 "DELIVER it against contracts -> spend Insight on the CONSTELLATION. Landing on the pad also "
                 "repairs and recharges the rig for credits. Watch the HEAT gauge: Pyro-Silicate and thrusters "
-                "heat the rig; exceed the limit and it detonates.")
+                "heat the rig; exceed the limit and it detonates. Drones assigned to this world ride in your rig "
+                "and launch automatically to laser-mine veins exposed by your tunnels. Amber screens in "
+                "ruins are archive caches: crack them to recover logs.")
         ui.wrapped(surf, tips, (rect.x + 24, y, rect.w - 48, 140), 14, C.CRT_MID)
         k = 0.6 + 0.4 * math.sin(self.t * 4 + 1)
         ui.text(surf, "press H / ENTER to begin your shift", (rect.centerx, rect.bottom - 26), 15,
@@ -1456,7 +1704,7 @@ class MiningScene(Scene):
         ov = pygame.Surface((C.SCREEN_W, C.SCREEN_H), pygame.SRCALPHA)
         ov.fill((0, 0, 0, 160))
         surf.blit(ov, (0, 0))
-        rect = pygame.Rect(C.SCREEN_W / 2 - 220, 150, 440, 400)
+        rect = pygame.Rect(C.SCREEN_W / 2 - 220, 130, 440, 450)
         ui.panel(surf, rect, "PAUSED")
         bx, by, bw = rect.x + 40, rect.y + 40, rect.w - 80
         if ui.button(surf, (bx, by, bw, 40), "RESUME"):
@@ -1480,7 +1728,13 @@ class MiningScene(Scene):
             self.app.set_volume(vol - 0.1)
         if ui.button(surf, (bx + 270, by + 164, 60, 34), "+"):
             self.app.set_volume(vol + 0.1)
-        if ui.button(surf, (bx, by + 220, bw, 40), "SAVE & QUIT TO TITLE", color=C.RED):
+        mv = self.app.settings.get("music_volume", 0.5)
+        ui.text(surf, f"MUSIC {int(mv * 100)}%", (bx, by + 220), 15, C.CRT)
+        if ui.button(surf, (bx + 200, by + 212, 60, 34), "-"):
+            self.app.set_volume(mv - 0.1, "music_volume")
+        if ui.button(surf, (bx + 270, by + 212, 60, 34), "+"):
+            self.app.set_volume(mv + 0.1, "music_volume")
+        if ui.button(surf, (bx, by + 268, bw, 40), "SAVE & QUIT TO TITLE", color=C.RED):
             from .title import TitleScene
             self.app.audio.stop_loops()
             self.unload_on_exit()
@@ -1495,3 +1749,5 @@ class MiningScene(Scene):
 
     def exit(self):
         self.app.audio.stop_loops()
+        if self.state.field_planet == self.pk:
+            self.state.field_planet = None

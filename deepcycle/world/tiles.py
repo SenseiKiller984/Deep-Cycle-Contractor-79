@@ -8,7 +8,7 @@ import pygame
 from ..config import TILE
 from ..data.ores import ORES
 from ..ui import lerp_color, scale_color
-from .terrain import BEDROCK, DEEP, GAS, LAVA, PAD, RELAY, ROCK, RUIN, SOIL
+from .terrain import ARCHIVE, BEDROCK, DEEP, FOUNDATION, GAS, LAVA, PAD, RELAY, ROCK, RUIN, SOIL
 
 T = TILE
 
@@ -63,6 +63,8 @@ class TileArt:
         self.variants[RUIN] = [self._ruin(rng, i) for i in range(3)]
         self.variants[PAD] = [self._pad()]
         self.variants[RELAY] = [self._relay(rng, rock)]
+        self.variants[ARCHIVE] = [self._archive(rng)]
+        self.variants[FOUNDATION] = [self._foundation(rng)]
         self.lava = [self._lava(rng, i) for i in range(4)]
         self.back_soil = [scale_surface(v, 0.34) for v in self.variants[SOIL]]
         self.back_rock = [scale_surface(v, 0.30) for v in self.variants[ROCK]]
@@ -138,6 +140,24 @@ class TileArt:
             pygame.draw.polygon(s, (230, 180, 40), [(i, 0), (i + 4, 0), (i + 8, 5), (i + 4, 5)])
             pygame.draw.polygon(s, (30, 30, 30), [(i + 4, 0), (i + 8, 0), (i + 12, 5), (i + 8, 5)])
         pygame.draw.line(s, (120, 126, 134), (0, 5), (T, 5))
+        return s
+
+    def _archive(self, rng):
+        s = self._ruin(rng, 0)
+        pygame.draw.rect(s, (20, 18, 14), (5, 6, 22, 16))
+        pygame.draw.rect(s, (255, 176, 60), (7, 8, 18, 12))
+        for i in range(3):
+            pygame.draw.line(s, (120, 70, 20), (9, 11 + i * 3), (9 + rng.randint(6, 14), 11 + i * 3))
+        pygame.draw.rect(s, (90, 96, 100), (11, 23, 10, 4))
+        return s
+
+    def _foundation(self, rng):
+        s = _surf()
+        _speckle(s, rng, (118, 120, 124), 60, 0.08)
+        pygame.draw.rect(s, (86, 88, 92), (0, 0, T, T), 1)
+        pygame.draw.line(s, (150, 152, 156), (0, 1), (T, 1))
+        for x in (6, T - 7):
+            pygame.draw.circle(s, (70, 72, 76), (x, T // 2), 2)
         return s
 
     def _relay(self, rng, c):

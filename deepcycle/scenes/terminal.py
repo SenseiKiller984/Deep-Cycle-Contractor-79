@@ -4,19 +4,26 @@ Tabs: CONTRACTS, LOGISTICS, VAULT (refinery & market), WORKSHOP, STAR MAP, EARTH
 """
 
 import math
+import random
 
 import pygame
 
 from .. import config as C
 from .. import sim
+from ..assets import VoiceHandle
 from ..data import upgrades as U
+from ..data.lore import LOG_BY_ID, THREAD_ORDER, THREADS, logs_for
 from ..data.ores import ORE_BY_KEY, ORE_INDEX, ORES
 from ..data.planets import PLANET_BY_KEY, PLANETS, mass_driver_allowed
 from ..skilltree import BRANCHES, FLAG_TEXT, get_tree
 from ..ui import fmt_num, fmt_time, lerp_color, scale_color
 from .base import Scene
 
-TABS = ["CONTRACTS", "LOGISTICS", "VAULT", "WORKSHOP", "STAR MAP", "EARTH", "CODEX"]
+TABS = ["CONTRACTS", "LOGISTICS", "VAULT", "WORKSHOP", "STAR MAP", "EARTH", "ARCHIVE", "CODEX"]
+PLANET_NAMES = {"luna": "Luna", "mars": "Mars", "belt": "Ceres Field", "europa": "Europa", "io": "Io",
+                "xeno7": "Xeno-7", "magnetar": "Magnetar Core", "relay": "relay calibrations"}
+GLYPHS = "#$%&*+=?@[]{}<>/\\|~^01"
+DECRYPT_TIME = 3.5
 MAIN = pygame.Rect(226, 70, 1042, 612)
 
 
@@ -30,6 +37,13 @@ class TerminalScene(Scene):
         self.codex_sel = 0
         self.confirm = None
         self.boot = 0.0
+        self.music_mood = "terminal"
+        self.archive_sel = None
+        self.reveal = 0.0
+        self.type_tick = 0.0
+        self.decrypting = None
+        self.voice = None
+        self.voice_started = False
         sim.fill_board(self.state)
 
     # ------------------------------------------------------------------------------
@@ -41,7 +55,7 @@ class TerminalScene(Scene):
                         self.confirm = None
                     else:
                         self.deploy(self.state.last_planet)
-                elif pygame.K_1 <= e.key <= pygame.K_7:
+                elif pygame.K_1 <= e.key <= pygame.K_8:
                     self.set_tab(TABS[e.key - pygame.K_1])
                 elif e.key == pygame.K_c:
                     self.open_constellation()
@@ -49,9 +63,20 @@ class TerminalScene(Scene):
     def set_tab(self, tab):
         if tab != self.tab:
             self.app.audio.play("click")
+            self.stop_playback()
         self.tab = tab
         self.app.last_tab = tab
         self.confirm = None
+
+    def stop_playback(self):
+        self.app.audio.stop_voice()
+        self.app.audio.loop("decrypt", False)
+        self.voice = None
+        self.voice_started = False
+        self.decrypting = None
+
+    def exit(self):
+        self.stop_playback()
 
     def open_constellation(self, meta=False):
         from .constellation import ConstellationScene
@@ -68,6 +93,8 @@ class TerminalScene(Scene):
     def update(self, dt):
         self.t += dt
         self.boot = min(1.0, self.boot + dt * 2.5)
+        if self.tab == "ARCHIVE":
+            self.update_archive(dt)
 
     def result(self, res):
         ok, msg = res
@@ -127,6 +154,9 @@ class TerminalScene(Scene):
             if tab == "CONTRACTS":
                 ready = sum(1 for c in self.state.contracts["active"] if sim.can_deliver(self.state, c))
                 badge = f" ({ready}!)" if ready else ""
+            elif tab == "ARCHIVE":
+                unread = len(sim.unread_logs(self.state))
+                badge = f" ({unread} new)" if unread else ""
             if ui.button(surf, (12, y, 200, 40), label + badge, selected=self.tab == tab, size=15):
                 self.set_tab(tab)
             y += 46
@@ -182,9 +212,11 @@ class TerminalScene(Scene):
         return lines
 
     def ore_chip(self, surf, x, y, key, size=10):
-        o = ORE_BY_KEY[key]
+        """Colour chip for an ore; depot keys ending in ':i' (outpost-refined ingots) get a gold rim."""
+        ingot = key.endswith(":i")
+        o = ORE_BY_KEY[sim.base_key(key)]
         pygame.draw.rect(surf, o.color, (x, y, size, size))
-        pygame.draw.rect(surf, o.accent, (x, y, size, size), 1)
+        pygame.draw.rect(surf, C.GOLD if ingot else o.accent, (x, y, size, size), 2 if ingot else 1)
 
     # ==================================================================================
     # CONTRACTS
@@ -319,6 +351,11 @@ class TerminalScene(Scene):
                 cx = t.right + 10
             if not pd["visited"]:
                 ui.text(surf, "not yet surveyed - deploy the rig here first", (r.x + 34, r.y + 31), 12, C.GREY)
+            outpost = [f"{sim.structure_count(pd, k)} {U.STRUCTURES[k]['name'].split()[-1].lower()}"
+                       for k in ("refinery", "battery") if sim.structure_count(pd, k)]
+            if outpost:
+                ui.text(surf, "OUTPOST: " + ", ".join(outpost), (r.right - 10, r.y + 31), 11, C.TEAL,
+                        anchor="topright")
             # freighter dispatch
             fuel = sim.fuel_cost(s, p.key)
             by = r.y + 56
@@ -334,15 +371,17 @@ class TerminalScene(Scene):
                     pd["auto"] = not pd.get("auto", True)
             # mass driver
             dx = r.x + 284
-            if pd.get("driver"):
-                ui.text(surf, "MASS DRIVER", (dx, by - 2), 12, C.GOLD, bold=True)
-                ui.text(surf, f"{U.DRIVER_RATE:.1f} t/s  miss {sim.driver_miss_chance(s) * 100:.0f}%", (dx, by + 13),
-                        11, C.CRT)
+            n_drv = sim.structure_count(pd, "driver")
+            if n_drv:
+                ui.text(surf, f"{n_drv}x MASS DRIVER", (dx, by - 2), 12, C.GOLD, bold=True)
+                ui.text(surf, f"{U.DRIVER_RATE * n_drv:.1f} t/s  miss {sim.driver_miss_chance(s) * 100:.0f}%",
+                        (dx, by + 13), 11, C.CRT)
             elif st.has("lic:mass_driver") and mass_driver_allowed(p.key):
-                if ui.button(surf, (dx, by, 140, 26), "BUILD DRIVER", size=12, color=C.GOLD,
-                             tooltip=["Kinetic Mass Driver: zero fuel, continuous launches."] +
-                             self.cost_tooltip(U.MASS_DRIVER_COST)):
-                    self.result(sim.build_driver(s, p.key))
+                ui.text(surf, "MASS DRIVER", (dx, by - 2), 12, C.GOLD, bold=True)
+                ui.text(surf, "build on-site: [B]", (dx, by + 13), 11, C.CRT_DIM)
+                if ui.hover(pygame.Rect(dx, by - 2, 130, 30)):
+                    ui.tooltip(["Deploy to this world and press [B] on the surface to place a Mass-Driver "
+                                "Cannon."] + self.cost_tooltip(U.MASS_DRIVER_COST))
             # gate
             gx = r.x + 426
             gate = pd.get("gate")
@@ -351,10 +390,11 @@ class TerminalScene(Scene):
                 offline = gate.get("offline", 0) > 0
                 ui.text(surf, "AETHER GATE" + (" OFFLINE" if offline else ""), (gx, r.y + 56), 12,
                         C.RED if offline else C.VIOLET, bold=True)
-                if ui.button(surf, (gx, r.y + 74, 24, 22), "-", size=13):
+                if ui.button(surf, (gx, r.y + 74, 24, 22), "-", size=13, sound="gate_down", enabled=lvl > 0):
                     sim.set_gate_level(s, p.key, lvl - 1)
                 ui.text(surf, f"L{lvl}", (gx + 38, r.y + 77), 13, C.WHITE, anchor="midtop")
-                if ui.button(surf, (gx + 52, r.y + 74, 24, 22), "+", size=13):
+                if ui.button(surf, (gx + 52, r.y + 74, 24, 22), "+", size=13, sound="gate_up",
+                             enabled=lvl < len(U.GATE_LEVELS) - 1):
                     sim.set_gate_level(s, p.key, lvl + 1)
                 stab = gate.get("stability", 100)
                 ui.bar(surf, (gx + 84, r.y + 78, 64, 8), stab / 100, lerp_color(C.RED, C.VIOLET, stab / 100),
@@ -364,14 +404,17 @@ class TerminalScene(Scene):
                         (gx + 84, r.y + 88), 10, C.AMBER if decay else C.GREY)
                 if ui.hover(pygame.Rect(gx, r.y + 54, 150, 50)):
                     ui.tooltip([("Aether Gate", C.VIOLET),
-                                f"Stability {stab:.0f}% (equilibrium {sim.gate_equilibrium(s, lvl):.0f}%)",
+                                f"Stability {stab:.0f}% (equilibrium {sim.gate_equilibrium(s, lvl, p.key):.0f}%)",
+                                "Battery Stations on this world raise the equilibrium.",
                                 "Below 60% stability, Quantum Decay destroys 10-50% of transfers.",
                                 "Below 15%, a Resonance Shockwave may knock the gate offline and "
                                 "damage the depot."])
             elif st.has("lic:gate"):
-                if ui.button(surf, (gx, by, 140, 26), "BUILD GATE", size=12, color=C.VIOLET,
-                             tooltip=["Aether Gate: instant transfer to Earth."] + self.cost_tooltip(U.GATE_COST)):
-                    self.result(sim.build_gate(s, p.key))
+                ui.text(surf, "AETHER GATE", (gx, by - 2), 12, C.VIOLET, bold=True)
+                ui.text(surf, "build ring on-site: [B]", (gx, by + 13), 11, C.CRT_DIM)
+                if ui.hover(pygame.Rect(gx, by - 2, 150, 30)):
+                    ui.tooltip(["Deploy to this world and press [B] on the surface to raise an Aether Gate Ring."]
+                               + self.cost_tooltip(U.GATE_COST))
         ui.pop_clip(surf)
         # fleet
         fl = pygame.Rect(MAIN.x + 626, MAIN.y + 60, 416, 330)
@@ -794,6 +837,187 @@ class TerminalScene(Scene):
             ui.text(surf, line, (stats.x + 14, stats.y + 16 + i * 19), 12, C.CRT_MID)
 
     # ==================================================================================
+    # ARCHIVE (narrative logs)
+    # ==================================================================================
+    def select_log(self, log_id):
+        self.stop_playback()
+        self.archive_sel = log_id
+        self.reveal = 0.0
+        sim.mark_read(self.state, log_id)
+        self.app.audio.play("static", 0.4)
+
+    def update_archive(self, dt):
+        log = LOG_BY_ID.get(self.archive_sel)
+        if log is None:
+            return
+        audio = self.app.audio
+        body = log["body"]
+        if log["kind"] == "text":
+            before = int(self.reveal)
+            self.reveal = min(len(body), self.reveal + dt * 110)
+            self.type_tick -= dt
+            if int(self.reveal) > before and self.type_tick <= 0 and int(self.reveal) < len(body):
+                audio.play("type", 0.5)
+                self.type_tick = 0.05
+            return
+        if self.decrypting:
+            self.decrypting -= dt
+            audio.loop("decrypt", True, 0.35)
+            if self.decrypting <= 0:
+                self.decrypting = None
+                audio.loop("decrypt", False)
+                sim.mark_decrypted(self.state, log["id"])
+                audio.play("static", 0.6)
+            return
+        if self.voice is not None:
+            if self.voice.failed:
+                self.reveal = min(len(body), self.reveal + dt * 60)
+            elif self.voice.ready and not self.voice_started:
+                self.voice_started = audio.play_voice(self.voice)
+                if not self.voice_started:
+                    self.voice.failed = True
+            elif self.voice_started:
+                self.reveal = max(self.reveal, len(body) * self.voice.progress())
+                if not audio.voice_busy() and self.voice.progress() >= 1.0:
+                    self.reveal = len(body)
+
+    def tab_archive(self, surf):
+        ui = self.app.ui
+        s = self.state
+        found = s.lore["found"]
+        left = pygame.Rect(MAIN.x, MAIN.y + 14, 380, MAIN.h - 14)
+        ui.panel(surf, left, f"RECOVERED LOGS  {len(found)}/{len(LOG_BY_ID)}")
+        area = pygame.Rect(left.x + 8, left.y + 16, left.w - 16, left.h - 24)
+        rows = []
+        for thread in THREAD_ORDER:
+            rows.append(("head", thread))
+            for log in logs_for(thread):
+                rows.append(("log", log))
+        row_h = 24
+        off = ui.scroll("archive", area, len(rows) * row_h + 20)
+        ui.push_clip(surf, area)
+        y = area.y - off
+        for kind, item in rows:
+            if kind == "head":
+                th = THREADS[item]
+                have, total = sim.thread_progress(s, item)
+                y += 6
+                ui.text(surf, th["name"], (area.x + 4, y), 13, th["color"], bold=True)
+                ui.text(surf, f"{have}/{total}", (area.right - 12, y), 12, th["color"], anchor="topright")
+                y += row_h - 4
+                continue
+            log = item
+            r = pygame.Rect(area.x, y, area.w - 8, row_h - 2)
+            if log["id"] in found:
+                sel = log["id"] == self.archive_sel
+                if sel or ui.hover(r):
+                    pygame.draw.rect(surf, (20, 36, 32), r)
+                if sel:
+                    pygame.draw.rect(surf, THREADS[log["thread"]]["color"], r, 1)
+                new = log["id"] not in s.lore["read"]
+                tag = "AUDIO" if log["kind"] == "audio" else "TEXT"
+                ui.text(surf, ("* " if new else "  ") + log["title"], (r.x + 6, r.y + 4), 13,
+                        C.WHITE if new else C.CRT)
+                ui.text(surf, tag, (r.right - 6, r.y + 5), 10, C.CYAN if tag == "AUDIO" else C.CRT_DIM,
+                        anchor="topright")
+                if ui.clicked(r):
+                    self.select_log(log["id"])
+            else:
+                ui.text(surf, "  -- not recovered --", (r.x + 6, r.y + 4), 12, C.GREY_DIM)
+                ui.text(surf, PLANET_NAMES.get(log["planet"], ""), (r.right - 6, r.y + 5), 10, C.GREY,
+                        anchor="topright")
+            y += row_h
+        ui.pop_clip(surf)
+
+        right = pygame.Rect(MAIN.x + 396, MAIN.y + 14, 646, MAIN.h - 14)
+        log = LOG_BY_ID.get(self.archive_sel)
+        if log is None:
+            ui.panel(surf, right, "ARCHIVE TERMINAL")
+            intro = ("Data recovered from the megastructure ruins is stored here.\n\n"
+                     "- Amber screens inside ruins are ARCHIVE CACHES: drill them to recover a log.\n"
+                     "- Ordinary ruin plating occasionally yields a decodable data fragment.\n"
+                     "- Calibrating sub-surface relays for SIGNAL-79 unlocks its transmissions.\n\n"
+                     "Encrypted audio records must be decrypted before playback. Completing a thread "
+                     "recovers a relic.")
+            ui.wrapped(surf, intro, (right.x + 20, right.y + 24, right.w - 40, 300), 14, C.CRT_MID)
+            y = right.y + 280
+            for thread in THREAD_ORDER:
+                th = THREADS[thread]
+                have, total = sim.thread_progress(s, thread)
+                relic = U.RELICS[th["reward"]][0]
+                got = th["reward"] in s.relics
+                ui.text(surf, f"{th['name']}  {have}/{total}", (right.x + 20, y), 14, th["color"], bold=True)
+                ui.text(surf, th["blurb"], (right.x + 20, y + 20), 12, C.GREY)
+                ui.text(surf, ("RELIC RECOVERED: " if got else "Thread reward: ") + relic, (right.x + 20, y + 38),
+                        12, C.VIOLET if got else C.CRT_DIM)
+                ui.bar(surf, (right.x + 400, y + 6, 200, 8), have / total, th["color"])
+                y += 70
+            return
+        th = THREADS[log["thread"]]
+        ui.panel(surf, right, th["name"], title_color=th["color"])
+        ui.text(surf, log["title"].upper(), (right.x + 20, right.y + 20), 22, C.WHITE, bold=True)
+        ui.text(surf, f"{log['speaker']}  //  {log['stamp']}", (right.x + 20, right.y + 52), 13, th["color"])
+        kind_label = "ENCRYPTED AUDIO RECORD" if log["kind"] == "audio" else "TEXT LOG"
+        ui.text(surf, kind_label, (right.right - 20, right.y + 24), 12,
+                C.CYAN if log["kind"] == "audio" else C.CRT_DIM, anchor="topright", bold=True)
+        body_rect = pygame.Rect(right.x + 20, right.y + 86, right.w - 40, right.h - 170)
+        body = log["body"]
+        audio = self.app.audio
+        btn = pygame.Rect(right.x + 20, right.bottom - 64, 220, 40)
+        if log["kind"] == "text":
+            shown = body[:int(self.reveal)]
+            cursor = "_" if int(self.t * 3) % 2 == 0 and self.reveal < len(body) else ""
+            ui.wrapped(surf, shown + cursor, body_rect, 15, C.WHITE, line_h=21)
+            if self.reveal < len(body) and ui.button(surf, btn, "SKIP", size=13):
+                self.reveal = len(body)
+            return
+        decrypted = log["id"] in s.lore["decrypted"]
+        if not decrypted:
+            rng = random.Random(int(self.t * 12) if self.decrypting else 7)
+            frac = 0.0 if not self.decrypting else 1 - self.decrypting / DECRYPT_TIME
+            scrambled = "".join(ch if (ch in " \n" or rng.random() < frac * 0.8) else rng.choice(GLYPHS)
+                                for ch in body)
+            ui.wrapped(surf, scrambled, body_rect, 15, C.CRT_DIM, line_h=21)
+            if self.decrypting:
+                ui.bar(surf, (btn.x, btn.y + 14, 360, 12), frac, C.CYAN)
+                ui.text(surf, f"DECRYPTING... {int(frac * 100)}%", (btn.x + 372, btn.y + 11), 14, C.CYAN, bold=True)
+            elif ui.button(surf, btn, "DECRYPT RECORDING", color=C.CYAN, size=14, sound="click"):
+                self.decrypting = DECRYPT_TIME
+            return
+        playing = self.voice is not None
+        shown = body[:int(self.reveal)] if playing else ""
+        if not playing:
+            ui.wrapped(surf, "Decrypted. Transcript is generated during playback.", body_rect, 14, C.GREY)
+        else:
+            ui.wrapped(surf, shown, body_rect, 15, C.WHITE, line_h=21)
+        # waveform visualiser
+        wave = pygame.Rect(btn.right + 20, btn.y, right.right - btn.right - 40, 40)
+        pygame.draw.rect(surf, (8, 16, 18), wave)
+        busy = audio.voice_busy()
+        n = 48
+        for i in range(n):
+            amp = 0.08
+            if busy:
+                amp = 0.2 + 0.8 * abs(math.sin(self.t * 9 + i * 0.7) * math.sin(self.t * 3.1 + i * 0.23))
+            hgt = int(wave.h * 0.9 * amp)
+            x = wave.x + 4 + i * (wave.w - 8) / n
+            pygame.draw.line(surf, th["color"] if busy else C.CRT_DARK, (x, wave.centery - hgt // 2),
+                             (x, wave.centery + hgt // 2), 2)
+        if playing and not self.voice_started and not self.voice.failed:
+            ui.text(surf, "BUFFERING SIGNAL...", (btn.x, btn.y + 11), 14, C.CYAN, bold=True)
+        elif playing and (busy or self.voice.failed and self.reveal < len(body)):
+            if ui.button(surf, btn, "STOP", color=C.RED, size=14):
+                self.stop_playback()
+                self.reveal = len(body)
+                self.voice = VoiceHandle()
+                self.voice.failed = True   # stopped: keep the full transcript, offer REPLAY
+        elif ui.button(surf, btn, "PLAY RECORDING" if not playing else "REPLAY", color=C.CYAN, size=14):
+            self.stop_playback()
+            self.reveal = 0.0
+            self.voice = audio.speak(body, log["speaker"])
+            self.voice_started = False
+
+    # ==================================================================================
     # CODEX
     # ==================================================================================
     def tab_codex(self, surf):
@@ -843,5 +1067,5 @@ class TerminalScene(Scene):
             y += 20
             y += ui.wrapped(surf, body, (d.x + 20, y, d.w - 40, 120), 14, C.WHITE) + 16
         # controls reminder
-        ui.text(surf, "Terminal hotkeys: 1-7 tabs  |  C constellation  |  ESC return to rig", (d.x + 20, d.bottom - 28),
+        ui.text(surf, "Terminal hotkeys: 1-8 tabs  |  C constellation  |  ESC return to rig", (d.x + 20, d.bottom - 28),
                 12, C.CRT_DIM)

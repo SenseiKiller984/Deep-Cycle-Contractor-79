@@ -60,9 +60,10 @@ uplink, deploy, and quit.
 | **F** | Sonar scan (needs the Deep Scanner) |
 | **J** | Jettison the heaviest cargo stack |
 | **C** (hold) | Calibrate a sub-surface relay |
+| **B** | Build mode: **1–4** pick a structure, click to place it on the surface, **X** (twice) to demolish, **B** / **Esc** / right-click to exit |
 | **Tab** | Active contracts · **H** field manual · **Esc** pause / emergency recall |
 | **Enter** (on the gold pad) | Uplink to the Earth Command terminal |
-| Terminal | **1–7** tabs · **C** constellation · **Esc** return to the rig |
+| Terminal | **1–8** tabs · **C** constellation · **Esc** return to the rig |
 | Constellation | Click to allocate · right-click to refund · drag / WASD to pan · wheel to zoom · **/** to search |
 
 ---
@@ -91,6 +92,44 @@ uplink, deploy, and quit.
 | Cryo-Aetherite | 4 | **Freezing aura** — drill speed −80% without a Thermal Pre-Heater; cools the rig. |
 | Exotic Dark Matter | 4 | **Void drain** — siphons rig energy while drilled. |
 | Neutronium-X | 5 | **Gravitational pull** — 50 t per unit; drags the rig in, and overweight locks your thrusters. |
+
+### Field drones
+Drones you assign to a world (Logistics tab) ride in your rig's bay while you're deployed there. Whenever a
+revealed ore vein is exposed to open air — your tunnels, caves, the sky — a drone launches from the rig,
+paths through the tunnels to it, laser-mines it, chains to nearby veins until its hopper is full, flies up to
+the surface depot to deposit, then returns to the rig and docks. Drones won't touch Neutronium-X (too heavy),
+and need Magnetic Containment for Bio-Mercurite or the Phase-Anchor Drill for Chrono-Ferrite. On worlds you
+aren't standing on, drones keep mining abstractly.
+
+### Surface outposts
+Press **B** on the surface to place structures. They sit on concrete foundations, persist across new dig
+sites and saves, and work from anywhere once built:
+
+| Structure | Effect |
+| --- | --- |
+| Outpost Refinery | Smelts the world's depot ore into ingots on-site; they ship home already refined |
+| Mass-Driver Cannon | Fires depot cargo to Earth at 2.2 t/s per cannon (up to 3), zero fuel |
+| Battery Station | Recharges the rig in range, powers outpost refineries (+50%) and raises gate stability |
+| Aether Gate Ring | Instant transfer to Earth; you set throughput against stability in Logistics |
+
+### Lore: the archive
+Amber screens in megastructure ruins are **archive caches**. Drill one to recover a log, and ruin plating
+occasionally yields a data fragment. Calibrating relays for SIGNAL-79 unlocks its transmissions. The
+terminal's **ARCHIVE** tab holds 20 logs across three threads: *The Fate of Contractor 78*, *The Collapse*
+and *SIGNAL-79*. Text logs type out on the CRT. Encrypted audio records must be decrypted, then play back
+through a synthesised radio voice while the transcript appears. Completing a thread recovers a relic.
+
+### Sound
+Everything you hear is synthesised at runtime:
+
+- **Music:** a generative ambient score whose mood changes per scene and per world, and thins out as you
+  dig deeper or overheat.
+- **Drilling:** the drill's pitch and grind follow the hardness of the rock under the bit.
+- **Warnings:** klaxons sound as heat nears detonation.
+- **Aether Gates:** gates announce changes in stability and hum louder or quieter with your distance from
+  the ring.
+
+Music volume is in Settings and the pause menu.
 
 ### Worlds
 Luna → Mars (dust storms, gas pockets) → Ceres Field (micro-meteors, near-zero gravity) →
@@ -137,5 +176,9 @@ deepcycle/
   smoke.py          scripted playthrough used by CI on Windows and Linux
   data/             ores, planets, workshop catalogue, relics, megaprojects
   world/            terrain generation, procedural tile art, rig physics, particles
-  scenes/           title, mining, terminal (7 tabs), constellation
+  scenes/           title, mining (+ build mode), terminal (8 tabs), constellation
+  assets.py         fonts + procedural audio: SFX, generative music, voice synth
+  world/drones.py   field drones (BFS pathing, laser mining, depot runs)
+  world/structures.py  outpost placement, foundations, sprites
+  data/lore.py      the 20 narrative logs
 ```

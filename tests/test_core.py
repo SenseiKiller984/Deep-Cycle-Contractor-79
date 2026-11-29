@@ -187,9 +187,10 @@ def test_gate_decay_and_mass_driver():
     s.credits = 1e7
     for k in ORE_BY_KEY:
         s.ingots[k] = 500
-    assert sim.build_driver(s, "luna")[0]
-    assert not sim.build_driver(s, "magnetar")[0]
-    assert sim.build_gate(s, "mars")[0]
+    assert sim.place_structure(s, "luna", "driver", None)[0]
+    assert not sim.place_structure(s, "magnetar", "driver", None)[0]
+    assert sim.place_structure(s, "mars", "gate", None)[0]
+    assert not sim.place_structure(s, "mars", "gate", None)[0]      # one ring per world
     assert sim.gate_decay(s, 100) == 0
     assert 0.1 <= sim.gate_decay(s, 59) < 0.5
     s.planets["luna"]["depot"] = {"iron": 30}

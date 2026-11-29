@@ -156,7 +156,12 @@ RELICS = {
     "solar_coal": ("Ember of Old Sol", {"heat_tolerance": 0.2}),
     "atlas_strap": ("Atlas Cargo Strap", {"cargo_cap": 0.15, "weight_limit": 0.15}),
     "market_idol": ("Gilded Market Idol", {"market_price": 0.1}),
+    # lore relics: awarded for completing a narrative thread, never sold on the black market
+    "black_box_78": ("Contractor 78's Black Box", {"rare_yield": 0.08, "hull": 0.10}),
+    "varga_codex": ("Varga's Aether Codex", {"gate_stability": 0.15, "gate_entropy": -0.15}),
+    "signal_key": ("SIGNAL-79 Handshake Key", {"insight_gain": 0.20, "contract_payout": 0.10}),
 }
+LORE_RELICS = {"black_box_78", "varga_codex", "signal_key"}
 
 # --- Earth megaprojects (each worth 20% Earth recovery) ---------------------------------
 MEGAPROJECTS = [
@@ -176,3 +181,25 @@ MEGAPROJECTS = [
      "desc": "The hub of the Aether network. When it opens, Earth is whole again.",
      "needs": {"chrono": 40, "darkmatter": 25, "neutronium": 6}, "credits": 400000},
 ]
+
+
+# --- Surface outposts (placed on the terrain from the rig's build mode [B]) -------------------
+STRUCTURES = {
+    "refinery": {"name": "Outpost Refinery", "w": 3, "h": 2, "max": 2, "license": None,
+                 "cost": (15000, {"titanium": 15, "iron": 10}),
+                 "desc": "Smelts raw ore in this world's depot into ingots on-site, so it ships home refined."},
+    "driver": {"name": "Mass-Driver Cannon", "w": 2, "h": 4, "max": 3, "license": "lic:mass_driver",
+               "cost": MASS_DRIVER_COST,
+               "desc": "Fires depot cargo to Earth in kinetic pods: 2.2 t/s per cannon, zero fuel."},
+    "battery": {"name": "Battery Station", "w": 2, "h": 2, "max": 3, "license": None,
+                "cost": (6000, {"silicon": 12, "iron": 6}),
+                "desc": "Recharges the rig in range, powers outpost refineries (+50%) and steadies gates."},
+    "gate": {"name": "Aether Gate Ring", "w": 4, "h": 4, "max": 1, "license": "lic:gate",
+             "cost": GATE_COST,
+             "desc": "Instant transfer to Earth Central. Throughput trades against stability."},
+}
+STRUCT_ORDER = ["refinery", "driver", "battery", "gate"]
+BATTERY_RANGE = 3.5          # tiles
+BATTERY_CHARGE = 14.0        # energy / second
+BATTERY_GATE_BONUS = 12.0    # stability equilibrium points per battery (max 2 count)
+OUTPOST_REFINE_SLOWDOWN = 2.0

@@ -27,8 +27,8 @@ class Stats:
 
 
 def _new_planet_state(key):
-    return {"unlocked": key == "luna", "visited": False, "depot": {}, "driver": False,
-            "driver_budget": 0.0, "gate": None, "auto": True}
+    return {"unlocked": key == "luna", "visited": False, "depot": {}, "driver_budget": 0.0, "gate": None,
+            "auto": True, "structures": [], "refine_budget": 0.0}
 
 
 def _new_ship(index):
@@ -66,7 +66,9 @@ class GameState:
         self.play_time = 0.0
         self.sim_time = 0.0
         self.tutorial_seen = False
+        self.lore = {"found": [], "read": [], "decrypted": []}
         # runtime only
+        self.field_planet = None   # planet whose drones are flying in the mining scene
         self.toasts = []
         self.log = deque(maxlen=80)
         self._stats = None
@@ -207,7 +209,8 @@ class GameState:
             "refinery": self.refinery, "contracts": self.contracts, "megaprojects": self.megaprojects,
             "completed_projects": self.completed_projects, "market": self.market,
             "totals": dict(self.totals), "last_planet": self.last_planet, "play_time": self.play_time,
-            "sim_time": self.sim_time, "tutorial_seen": self.tutorial_seen, "saved_at": time.time(),
+            "sim_time": self.sim_time, "tutorial_seen": self.tutorial_seen, "lore": self.lore,
+            "saved_at": time.time(),
         }
 
     @classmethod
@@ -235,6 +238,7 @@ class GameState:
         for key, pdata in (d.get("planets") or {}).items():
             if key in s.planets and isinstance(pdata, dict):
                 s.planets[key].update(pdata)
+                _migrate_structures(s.planets[key])
         s.vault = {k: int(v) for k, v in (d.get("vault") or {}).items() if k in ORE_BY_KEY and v > 0}
         s.ingots = {k: int(v) for k, v in (d.get("ingots") or {}).items() if k in ORE_BY_KEY and v > 0}
         s.refinery = d.get("refinery") or {"queue": []}
@@ -253,6 +257,10 @@ class GameState:
         s.play_time = float(d.get("play_time", 0))
         s.sim_time = float(d.get("sim_time", 0))
         s.tutorial_seen = bool(d.get("tutorial_seen", False))
+        lore = d.get("lore") or {}
+        from .data.lore import LOG_BY_ID
+        for k in s.lore:
+            s.lore[k] = [i for i in lore.get(k, []) if i in LOG_BY_ID]
         return s
 
     def save(self):
@@ -267,6 +275,19 @@ class GameState:
             return GameState.from_dict(data)
         except Exception:
             return None
+
+
+def _migrate_structures(pd):
+    """Saves from before surface outposts stored a mass-driver flag and a bare gate dict."""
+    structs = pd.setdefault("structures", [])
+    legacy = pd.pop("driver", None)
+    n_drivers = int(legacy) if isinstance(legacy, (bool, int)) else 0
+    have = sum(1 for st in structs if st.get("kind") == "driver")
+    for _ in range(max(0, n_drivers - have)):
+        structs.append({"kind": "driver", "x": None})
+    if pd.get("gate") and not any(st.get("kind") == "gate" for st in structs):
+        structs.append({"kind": "gate", "x": None})
+    pd.setdefault("refine_budget", 0.0)
 
 
 def new_game(previous: "GameState" = None) -> GameState:
@@ -286,6 +307,7 @@ def new_game(previous: "GameState" = None) -> GameState:
     s.totals["cycle_credits"] = 0
     s.play_time = previous.play_time
     s.tutorial_seen = True
+    s.lore = {k: list(v) for k, v in previous.lore.items()}
     st = s.stats()
     s.credits = 1500 + st["start_credits"]
     if "meta:bank" in st.flags:
@@ -303,6 +325,7 @@ def new_game(previous: "GameState" = None) -> GameState:
             s.planets[k]["unlocked"] = True
     if "meta:gate" in st.flags:
         s.planets["luna"]["gate"] = {"level": 1, "stability": 100.0, "offline": 0.0, "budget": 0.0}
+        s.planets["luna"]["structures"].append({"kind": "gate", "x": None})
     drones = 3 * int("meta:drones" in st.flags) + 3 * int("meta:drones2" in st.flags)
     if drones:
         s.drones["owned"] = drones

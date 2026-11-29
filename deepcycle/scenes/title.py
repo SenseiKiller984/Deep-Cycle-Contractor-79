@@ -15,6 +15,7 @@ from .base import Scene
 class TitleScene(Scene):
     def __init__(self, app):
         super().__init__(app)
+        self.music_mood = "title"
         self.t = 0.0
         self.stars = Starfield(seed=3, count=300)
         self.mode = "main"
@@ -128,8 +129,9 @@ class TitleScene(Scene):
         ui = self.app.ui
         st = self.app.settings
         x, y, w = 86, 310, 420
-        ui.panel(surf, (x - 10, y - 10, w + 20, 330), "SETTINGS")
-        for key, label in (("master_volume", "MASTER VOLUME"), ("sfx_volume", "EFFECTS VOLUME")):
+        ui.panel(surf, (x - 10, y - 10, w + 20, 378), "SETTINGS")
+        for key, label in (("master_volume", "MASTER VOLUME"), ("music_volume", "MUSIC VOLUME"),
+                           ("sfx_volume", "EFFECTS VOLUME")):
             ui.text(surf, f"{label}  {int(st[key] * 100)}%", (x + 6, y + 16), 15, C.CRT)
             if ui.button(surf, (x + 280, y + 8, 50, 32), "-"):
                 st[key] = round(max(0.0, st[key] - 0.1), 2)

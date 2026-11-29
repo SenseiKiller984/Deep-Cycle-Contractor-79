@@ -5,7 +5,7 @@ import random
 
 from ..data.ores import ORE_INDEX, ORES
 
-AIR, SOIL, ROCK, DEEP, BEDROCK, LAVA, GAS, RUIN, RELAY, PAD = range(10)
+AIR, SOIL, ROCK, DEEP, BEDROCK, LAVA, GAS, RUIN, RELAY, PAD, ARCHIVE, FOUNDATION = range(12)
 ORE0 = 16  # ORE0 + ore index
 
 SKY_ROWS = 12
@@ -13,10 +13,11 @@ PAD_HALF = 3
 ORE_DENSITY = 1.6   # global vein multiplier
 
 NON_SOLID = {AIR, LAVA}
-UNDRILLABLE = {BEDROCK, PAD, RELAY, AIR, LAVA}
+UNDRILLABLE = {BEDROCK, PAD, RELAY, AIR, LAVA, FOUNDATION}
+PROTECTED = {BEDROCK, PAD, RELAY, AIR, FOUNDATION, ARCHIVE}   # explosions never remove these
 SOFT = {SOIL, ROCK, DEEP}
 
-BASE_HARDNESS = {SOIL: 0.30, ROCK: 0.55, DEEP: 0.95, GAS: 0.4, RUIN: 0.8}
+BASE_HARDNESS = {SOIL: 0.30, ROCK: 0.55, DEEP: 0.95, GAS: 0.4, RUIN: 0.8, ARCHIVE: 1.0}
 
 
 def is_ore(t):
@@ -163,6 +164,7 @@ def generate(planet, seed, richness=1.0, relays=()):
                 y += (0, 0, 1, -1)[d]
 
     # ruins: rectangular wreckage with an air pocket
+    ruin_boxes = []
     for _ in range(int(planet.ruins * area / 1000 + rng.random())):
         rw, rh = rng.randint(4, 8), rng.randint(3, 5)
         x0 = rng.randint(2, W - rw - 2)
@@ -174,6 +176,22 @@ def generate(planet, seed, richness=1.0, relays=()):
                     tiles[yy * W + xx] = RUIN if rng.random() < 0.85 else ROCK
                 else:
                     tiles[yy * W + xx] = AIR if rng.random() < 0.7 else RUIN
+        ruin_boxes.append((x0, y0, rw, rh))
+
+    # archive caches (narrative logs): amber terminals inside ruins, plus buried data pods
+    archives = 0
+    for x0, y0, rw, rh in ruin_boxes:
+        if rng.random() < 0.55:
+            tiles[(y0 + rh - 2) * W + x0 + rng.randint(1, rw - 2)] = ARCHIVE
+            archives += 1
+    while archives < 2:
+        cx = rng.randint(4, W - 5)
+        cy = SKY_ROWS + 14 + rng.randint(0, planet.depth - 22)
+        for yy in range(cy - 1, cy + 2):
+            for xx in range(cx - 1, cx + 2):
+                tiles[yy * W + xx] = RUIN
+        tiles[cy * W + cx] = ARCHIVE
+        archives += 1
 
     # lava pockets
     for _ in range(int(planet.lava * area / 1000 + rng.random())):

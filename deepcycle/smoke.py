@@ -32,7 +32,11 @@ def run_smoke(shot_dir=None) -> int:
     from .data.upgrades import MEGAPROJECTS, RIG_ORDER
     from .scenes.constellation import ConstellationScene
     from .scenes.mining import MiningScene
-    from .scenes.terminal import TABS, TerminalScene
+    from .scenes.terminal import DECRYPT_TIME, TABS, TerminalScene
+    from .data.lore import LOG_BY_ID
+    from .world import structures as STR
+    from .world.terrain import ARCHIVE, ORE0, PAD_HALF, SKY_ROWS
+    from .data.ores import ORE_INDEX
     from .skilltree import get_tree
     from .state import GameState, new_game
 
@@ -175,10 +179,13 @@ def run_smoke(shot_dir=None) -> int:
         for key in PLANET_ORDER:
             s.planets[key]["visited"] = True
             s.planets[key]["depot"] = {"iron": 30, "titanium": 12, "graviton": 6}
-        ok, _ = sim.build_driver(s, "luna")
-        check(ok, "mass driver builds")
-        ok, _ = sim.build_gate(s, "mars")
-        check(ok, "aether gate builds")
+        ok, _ = sim.place_structure(s, "luna", "driver", None)
+        check(ok, "mass driver registers")
+        ok, _ = sim.place_structure(s, "mars", "gate", None)
+        check(ok, "aether gate registers")
+        for world in ("europa", "io"):
+            sim.place_structure(s, world, "refinery", None)
+            sim.place_structure(s, world, "battery", None)
         sim.set_gate_level(s, "mars", 4)
         for key in PLANET_ORDER:
             sim.assign_drone(s, key, +1)
@@ -201,6 +208,31 @@ def run_smoke(shot_dir=None) -> int:
         term.set_tab("CONTRACTS")
         yield from wait(5)
         shot("32_contracts")
+        # --- narrative logs: recover, read, decrypt, play ----------------------------------------
+        for where in ("luna", "luna", "mars", "relay"):
+            sim.recover_log(s, where)
+        check(len(s.lore["found"]) == 4, "logs recovered")
+        term.set_tab("ARCHIVE")
+        yield from wait(3)
+        shot("33_archive_index")
+        term.select_log("col_02")
+        yield from wait(90)
+        shot("34_archive_text")
+        check("col_02" in s.lore["read"], "text log opens and is marked read")
+        term.select_log("col_01")
+        term.decrypting = DECRYPT_TIME
+        yield from wait(90)
+        shot("35_archive_decrypting")
+        yield from wait(150)
+        check("col_01" in s.lore["decrypted"], "encrypted audio record decrypts")
+        term.voice = app.audio.speak(LOG_BY_ID["col_01"]["body"], LOG_BY_ID["col_01"]["speaker"])
+        term.voice_started = False
+        term.reveal = 0.0
+        yield from wait(150)
+        shot("36_archive_playback")
+        if app.audio.enabled:
+            check(term.voice_started, "audio record plays with synthesised voice")
+        term.stop_playback()
         # --- every planet: deploy and dig ------------------------------------------------------
         for i, key in enumerate(PLANET_ORDER):
             app.switch(MiningScene(app, key))
@@ -217,6 +249,72 @@ def run_smoke(shot_dir=None) -> int:
             yield from wait(20)
             shot(f"4{i}_mining_{key}")
             check(not isinstance(app.scene, TerminalScene), f"{key} scene runs")
+        # --- field drones + surface outposts on Mars --------------------------------------------
+        s.drones["owned"] = max(s.drones["owned"], 6)
+        s.drones["assigned"] = {"mars": 6}
+        app.switch(MiningScene(app, "mars"))
+        yield from wait(3)
+        m = app.scene
+        m.show_help = False
+        m.storm_t, m.storm_active = 999.0, 0.0
+        check(s.field_planet == "mars" and len(m.swarm.agents) == 6, "drones board the rig on deploy")
+        tr = m.terrain
+        x = tr.pad_x + PAD_HALF + 4
+        for y in range(1, SKY_ROWS + 8):
+            tr.set(x, y, 0)
+        for y in range(SKY_ROWS + 2, SKY_ROWS + 8):
+            tr.set(x + 1, y, ORE0 + ORE_INDEX["iron"])
+            tr.set(x - 1, y, ORE0 + ORE_INDEX["pyro"])
+        tr.reveal(x, SKY_ROWS + 5, 6)
+        m.rig.x, m.rig.y, m.rig.vx, m.rig.vy = x * 32 + 16, (SKY_ROWS + 7) * 32 + 5, 0.0, 0.0
+        shot_taken = False
+        for _ in range(1500):
+            yield
+            if not shot_taken and sum(1 for d in m.swarm.agents if d.state == "mine") >= 3:
+                shot("47_drones_mining")
+                shot_taken = True
+            if m.swarm.deposited >= 6 and shot_taken:
+                break
+        check(m.swarm.deposited >= 3, "field drones laser-mine veins and haul to the depot")
+        # build mode: place a refinery and a battery with the mouse
+        m.rig.x, m.rig.y = tr.pad_x * 32 + 16, SKY_ROWS * 32 - 12
+        m.rig.vx = m.rig.vy = 0.0
+        yield from wait(90)
+        _post_key(pygame.K_b)
+        yield from wait(2)
+        check(m.build_mode, "build mode opens")
+        real_get_pos = pygame.mouse.get_pos
+        try:
+            for key, kind in ((pygame.K_1, "refinery"), (pygame.K_3, "battery")):
+                _post_key(key)
+                yield from wait(2)
+                x0, g = STR.auto_site(tr, m.structures, kind)
+                w, h = STR.size(kind)
+                pos = (int((x0 + w // 2) * 32 + 8 - m.cam_x), int((g - h) * 32 - m.cam_y))
+                pygame.mouse.get_pos = lambda p=pos: p
+                yield from wait(3)
+                if kind == "refinery":
+                    shot("48_build_mode")
+                before = sim.structure_count(m.pd, kind)
+                _post_click(pos)
+                yield from wait(3)
+                check(sim.structure_count(m.pd, kind) == before + 1, f"{kind} placed from build mode")
+        finally:
+            pygame.mouse.get_pos = real_get_pos
+        _post_key(pygame.K_b)
+        m.pd["depot"]["iron"] = m.pd["depot"].get("iron", 0) + 40
+        yield from wait(240)
+        shot("49_mars_outpost")
+        check(s.totals["outpost_refined"] > 0, "outpost refinery smelts on-site")
+        # archive cache in the ground
+        before = len(s.lore["found"])
+        tx, ty = m.rig.tile()
+        tr.set(tx + 2, ty + 1, ARCHIVE)
+        m.break_tile(tx + 2, ty + 1)
+        check(len(s.lore["found"]) == before + 1, "drilling an archive cache recovers a log")
+        # heat klaxon path
+        m.rig.heat = m.st.max_heat * 0.95
+        yield from wait(10)
         # force the dramatic paths: graviton collapse, thermal detonation, death & respawn
         m = app.scene
         m.graviton_event(*m.rig.tile())

@@ -52,6 +52,7 @@ def read_json(path: Path):
 DEFAULT_SETTINGS = {
     "master_volume": 0.7,
     "sfx_volume": 0.8,
+    "music_volume": 0.5,
     "fullscreen": False,
     "screen_shake": True,
     "crt_effect": True,
