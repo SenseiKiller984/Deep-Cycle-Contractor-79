@@ -855,7 +855,36 @@ def _weighted(rng, items):
     return items[-1][0]
 
 
-def gen_contract(state, kind=None, black=False):
+FIELD_KINDS = ("harvest", "salvage", "calibrate")       # paid on completion in the field, no freighter
+_FIELD_GEAR = {"hard": "gear:percussion", "crown_hard": "gear:lattice_bit", "temporal": "gear:phase_anchor",
+               "sentient": "gear:containment", "corrosive": "gear:acid_bit"}
+_FIELD_RISKY = {"thermal", "volatile", "dense", "solar"}   # heat spikes, detonations, crushing weight
+
+
+def field_ready(state, ore_key) -> bool:
+    """Can the rig, as currently equipped, comfortably harvest this ore for a contract?"""
+    mech = ORE_BY_KEY[ore_key].mechanic
+    if mech in _FIELD_RISKY:
+        return False
+    need = _FIELD_GEAR.get(mech)
+    return need is None or state.stats().has(need)
+
+
+def doable_field_job(state, c) -> bool:
+    if c.get("black") or c["kind"] not in FIELD_KINDS:
+        return False
+    return c["kind"] != "harvest" or field_ready(state, c["ore"])
+
+
+def _field_kind(state):
+    options = [("harvest", 18), ("calibrate", 11)]
+    if any(p.ruins >= 0.15 for p in state.unlocked_planets()):
+        options.append(("salvage", 11))
+    return _weighted(state.rng, options)
+
+
+def gen_contract(state, kind=None, black=False, easy=False):
+    """Generate an offer. ``easy`` harvest jobs only ask for ores the rig can mine with its current gear."""
     rng = state.rng
     ores_avail = _available_ores(state)
     planets = state.unlocked_planets()
@@ -872,6 +901,11 @@ def gen_contract(state, kind=None, black=False):
         kind = _weighted(rng, options)
     if kind == "concord" and not fold_ores:
         kind = "delivery"
+    easy_pool = []
+    if kind == "harvest" and easy:
+        easy_pool = [(p, e) for p in planets for e in p.ores if field_ready(state, e[0])]
+        if not easy_pool:
+            kind = "calibrate"
     c = {"id": cid, "kind": kind, "progress": 0, "tier": 1, "planet": None, "ore": None, "qty": 1,
          "condition": None, "reward_cr": 0, "reward_insight": 1, "relic": False, "expires": None,
          "deadline": None, "black": black, "breached": False}
@@ -901,8 +935,12 @@ def gen_contract(state, kind=None, black=False):
             c["faction"] = "ferrosynd"
             c["deadline"] = rng.uniform(420, 600) * (1.5 if state.stats().has("u:black_ledger") else 1.0)
     elif kind == "harvest":
-        p = rng.choice(planets)
-        ore_key = _weighted(rng, [(e[0], e[3]) for e in p.ores])
+        if easy_pool:
+            p, entry = _weighted(rng, [(pe, pe[1][3]) for pe in easy_pool])
+            ore_key = entry[0]
+        else:
+            p = rng.choice(planets)
+            ore_key = _weighted(rng, [(e[0], e[3]) for e in p.ores])
         o = ORE_BY_KEY[ore_key]
         lo, hi = HARVEST_QTY[o.tier]
         qty = int(rng.uniform(lo, hi + 1) * scale)
@@ -990,7 +1028,17 @@ def fill_board(state):
     while len(avail) < target:
         black = st.has("ks:shadowbroker") and not any(c.get("black") for c in avail) \
             and _available_ores_has_tier(state, 2)
-        avail.append(gen_contract(state, "delivery" if black else None, black=black))
+        if not black and not any(doable_field_job(state, c) for c in avail):
+            avail.append(gen_contract(state, _field_kind(state), easy=True))
+        else:
+            avail.append(gen_contract(state, "delivery" if black else None, black=black))
+    if not any(doable_field_job(state, c) for c in avail):
+        # a full board without a field job you can do (e.g. an older save): swap out the offer
+        # closest to expiring, so there is always a job that pays without a freighter
+        swap = [c for c in avail if not c.get("black")]
+        if swap:
+            old = min(swap, key=lambda c: c["expires"] if c.get("expires") is not None else 1e9)
+            avail[avail.index(old)] = gen_contract(state, _field_kind(state), easy=True)
 
 
 def _available_ores_has_tier(state, tier):
@@ -1123,6 +1171,8 @@ def _tick_contracts(state, st, dt):
             c["expires"] -= dt
             if c["expires"] <= 0:
                 ct["available"].remove(c)
+    if not any(doable_field_job(state, c) for c in ct["available"]):
+        fill_board(state)            # the last doable field job expired: post a fresh one at once
     for c in list(ct["active"]):
         if c.get("deadline") is not None:
             c["deadline"] -= dt

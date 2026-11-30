@@ -209,7 +209,9 @@ You can't get permanently stuck, even with 0 credits and an empty vault:
   freighter or fuel is needed.
 - **Mining stays free:** when you're broke, the landing pad still recharges energy and patches the hull
   up to 40%, and a destroyed rig is replaced at no charge.
-- Harvest, salvage and calibration contracts also pay credits directly in the field.
+- **A field job is always on offer:** the contract board always has at least one harvest, salvage or
+  calibration job that pays on completion in the field, with no freighter needed. Guaranteed harvest jobs
+  only ask for ores your rig can mine with its current gear.
 
 ### The Constellation of the Contractor
 There are 1,289 nodes in six branches — Extraction (red), Logistics (gold), Teleportation (purple),

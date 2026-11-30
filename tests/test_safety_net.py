@@ -124,3 +124,42 @@ def test_autopilot_never_borrows():
     s.fleet["autopilot"] = True
     run(s, 10)
     assert s.debt == 0 and all(ship["state"] == "idle" for ship in s.fleet["ships"])
+
+
+# --- the contract board always offers a field job you can do ------------------------------------
+def test_board_always_offers_a_doable_field_job():
+    s = new_game()
+    s.credits = 0
+    sim.fill_board(s)
+    for _ in range(int(2 * 3600 / 0.5)):               # two hours of offers expiring and refilling
+        sim.update(s, 0.5)
+        assert any(sim.doable_field_job(s, c) for c in s.contracts["available"])
+    # taking the field job posts another one straight away
+    job = next(c for c in s.contracts["available"] if sim.doable_field_job(s, c))
+    assert sim.accept_contract(s, job["id"])[0]
+    assert any(sim.doable_field_job(s, c) for c in s.contracts["available"])
+
+
+def test_older_boards_without_a_field_job_get_one():
+    s = new_game()
+    s.contracts["available"] = [sim.gen_contract(s, "delivery") for _ in range(sim.BOARD_SIZE)]
+    soonest = min(s.contracts["available"], key=lambda c: c["expires"])
+    sim.fill_board(s)
+    board = s.contracts["available"]
+    assert len(board) == sim.BOARD_SIZE and soonest not in board
+    assert sum(1 for c in board if sim.doable_field_job(s, c)) == 1
+
+
+def test_guaranteed_harvest_jobs_match_the_rigs_gear():
+    s = new_game()                                       # Luna only, no Percussion Drill Head yet
+    assert not sim.field_ready(s, "titanium") and sim.field_ready(s, "iron")
+    for _ in range(300):
+        c = sim.gen_contract(s, "harvest", easy=True)
+        assert c["ore"] != "titanium" and sim.doable_field_job(s, c)
+    s.gear.add("percussion")
+    s.invalidate()
+    assert sim.field_ready(s, "titanium")
+    assert "titanium" in {sim.gen_contract(s, "harvest", easy=True)["ore"] for _ in range(300)}
+    # risky ores (heat spikes, detonations, crushing weight) are never the guaranteed job
+    for key in ("pyro", "spark", "neutronium", "sunstone"):
+        assert not sim.field_ready(s, key)
