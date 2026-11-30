@@ -1277,6 +1277,8 @@ class MiningScene(Scene):
             if self.state.credits >= c:
                 rig.hull += amt
                 cost += c
+            elif rig.hull < st.max_hull * 0.4:
+                rig.hull += amt  # subsidised emergency patch: a broke contractor can still dig
         if rig.energy < st.max_energy:
             amt = min(st.max_energy - rig.energy, 80 * dt)
             c = amt * 0.25 * tier_k

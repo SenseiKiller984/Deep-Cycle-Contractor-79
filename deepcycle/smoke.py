@@ -471,6 +471,36 @@ def run_smoke(shot_dir=None) -> int:
             shot(f"74_{key}")
         app.save_game()
         check(GameState.load(2).fold_open, "the open Fold is saved")
+        # --- stranded contractor: no credits, nothing in the vault ----------------------------------
+        b = new_game()
+        b.slot, b.tutorial_seen, b.credits = 3, True, 0.0
+        b.planets["luna"].update(visited=True, depot={"iron": 30})
+        b.planets["mars"].update(unlocked=True, visited=True, depot={"iron": 20})
+        app.state = b
+        term = TerminalScene(app, "LOGISTICS")
+        app.switch(term)
+        yield from wait(3)
+        term.boot = 1.0
+        area = pygame.Rect(MAIN.x, MAIN.y + 60, 610, MAIN.h - 60).inflate(-16, -30).move(0, 6)
+        app.ui._scroll["depots"] = 0
+        luna_row = pygame.Rect(area.x, area.y, area.w - 10, 104)
+        mars_row = luna_row.move(0, 112)
+        try:
+            yield from click_at((luna_row.x + 95, luna_row.y + 69))
+            check(b.fleet["ships"][0]["state"] == "outbound" and b.debt > 0, "a broke contractor dispatches on credit")
+            shot("75_dispatch_on_credit")
+            sell_btn = (mars_row.right - 118 + 54, mars_row.y + 17)
+            yield from click_at(sell_btn)
+            yield from click_at(sell_btn)
+            check(not b.planets["mars"]["depot"] and b.credits > 0, "depot cargo sells on-site without a freighter")
+        finally:
+            pygame.mouse.get_pos = real_get_pos
+        app.switch(MiningScene(app, "luna"))
+        yield from wait(3)
+        fm = app.scene
+        fm.rig.hull, b.credits = 5.0, 0.0
+        fm.service(0.5)
+        check(fm.rig.hull > 5.0, "the pad patches a broke contractor's hull")
 
     app.script = script()
     code = 0

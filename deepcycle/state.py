@@ -70,6 +70,7 @@ class GameState:
         self.lore = {"found": [], "read": [], "decrypted": []}
         self.galaxies = {"sol"}          # galaxies with a jump licence this cycle
         self.fold_open = False           # the Second Sky, once opened, stays open forever
+        self.debt = 0.0                  # Earth Command fuel advances, repaid from future earnings
         self.concord = {"vault": {}, "ingots": {}}   # goods at the Vaskari Concord Exchange
         # runtime only
         self.field_planet = None   # planet whose drones are flying in the mining scene
@@ -152,10 +153,29 @@ class GameState:
     # currencies & materials
     # ------------------------------------------------------------------------------
     def add_credits(self, amount, earned=True):
-        self.credits += amount
         if earned and amount > 0:
             self.totals["credits_earned"] += amount
             self.totals["cycle_credits"] += amount
+            if self.debt > 0:
+                # Earth Command garnishes part of every payment until fuel advances are repaid
+                repay = min(self.debt, amount * U.DEBT_REPAY_SHARE)
+                self.debt -= repay
+                amount -= repay
+                self.totals["debt_repaid"] += repay
+                if self.debt < 0.5:
+                    self.debt = 0.0
+                    self.notify("Fuel advances repaid in full. Earth Command thanks you.", C.CRT)
+        self.credits += amount
+
+    def repay_debt(self) -> float:
+        """Pay down fuel advances from cash on hand; returns the amount paid."""
+        paid = min(self.debt, max(0.0, self.credits))
+        self.credits -= paid
+        self.debt -= paid
+        self.totals["debt_repaid"] += paid
+        if self.debt < 0.5:
+            self.debt = 0.0
+        return paid
 
     def can_afford(self, cost) -> bool:
         if cost is None:
@@ -216,6 +236,7 @@ class GameState:
             "totals": dict(self.totals), "last_planet": self.last_planet, "play_time": self.play_time,
             "sim_time": self.sim_time, "tutorial_seen": self.tutorial_seen, "lore": self.lore,
             "galaxies": sorted(self.galaxies), "fold_open": self.fold_open, "concord": self.concord,
+            "debt": self.debt,
             "saved_at": time.time(),
         }
 
@@ -267,6 +288,7 @@ class GameState:
         from .data.galaxies import GALAXY_BY_KEY
         s.galaxies = {g for g in d.get("galaxies", ["sol"]) if g in GALAXY_BY_KEY} | {"sol"}
         s.fold_open = bool(d.get("fold_open", False))
+        s.debt = max(0.0, float(d.get("debt", 0.0)))
         concord = d.get("concord") or {}
         s.concord = {k: {o: int(n) for o, n in (concord.get(k) or {}).items() if o in ORE_BY_KEY and n > 0}
                      for k in ("vault", "ingots")}

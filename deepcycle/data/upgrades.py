@@ -159,6 +159,11 @@ GATE_LEVELS = [0, 3.0, 8.0, 18.0, 40.0]           # weight units / second
 GATE_STRAIN = [0, 10.0, 35.0, 65.0, 92.0]         # stability equilibrium loss
 DRIVER_RATE = 2.2                                  # weight units / second
 
+# --- Stranded-contractor safety net -----------------------------------------------------
+FUEL_ADVANCE_FEE = 0.15        # Earth Command fronts missing fuel money for a 15% fee...
+DEBT_REPAY_SHARE = 0.5         # ...and keeps half of every later payment until it is repaid
+ON_SITE_SALE_RATE = 0.4        # a local salvage broker buys depot cargo for 40% of market price
+
 # --- Relics (black-market rewards) ---------------------------------------------------
 RELICS = {
     "halo_lens": ("Fractured Halo Lens", {"drill_speed": 0.12}),

@@ -166,6 +166,8 @@ class TerminalScene(Scene):
         ]
         if s.cores:
             items.append((f"CORES {s.cores}", (200, 150, 255)))
+        if s.debt > 0:
+            items.append((f"DEBT {fmt_num(s.debt)}", C.RED))
         x = C.SCREEN_W - 16
         for text, col in reversed(items):
             r = ui.text(surf, text, (x, 18), 17, col, anchor="topright", bold=True)
@@ -282,7 +284,8 @@ class TerminalScene(Scene):
         if not cards:
             ui.wrapped(surf, "No active contracts. Accept offers from the board. Delivery contracts are paid "
                              "from the Earth Vault (Concord contracts from the Concord Exchange); harvest, "
-                             "salvage and calibration contracts are completed in the field.", (area.x + 8, area.y + 8, area.w - 16, 200), 14, C.GREY)
+                             "salvage and calibration contracts are completed in the field.",
+                       (area.x + 8, area.y + 8, area.w - 16, 200), 14, C.GREY)
         for i, c in enumerate(list(cards)):
             r = pygame.Rect(area.x, area.y + i * (h + 8) - off, area.w - 8, h)
             self.draw_contract_card(surf, r, c, True)
@@ -355,7 +358,11 @@ class TerminalScene(Scene):
             x += 360
         # depots
         dep = pygame.Rect(MAIN.x, MAIN.y + 60, 610, MAIN.h - 60)
-        ui.panel(surf, dep, "PLANETARY DEPOTS")
+        if sim.short_on_fuel(s):
+            ui.panel(surf, dep, "PLANETARY DEPOTS // SHORT ON FUEL: DISPATCH ON CREDIT OR SELL ON-SITE",
+                     title_color=C.AMBER)
+        else:
+            ui.panel(surf, dep, "PLANETARY DEPOTS")
         area = dep.inflate(-16, -30).move(0, 6)
         planets = s.unlocked_planets()
         heights = [138 if sim.is_fold(p.key) else 112 for p in planets]
@@ -396,13 +403,40 @@ class TerminalScene(Scene):
             drive_ok = not fold or s.fleet["engine"] >= U.FOLD_DRIVE
             trip = 2 * p.travel / sim.route_speed(s, p.key) * sim.route_mult(s, p.key)
             home = "the Concord Exchange" if sim.freight_dest(s, p.key) == "concord" else "Earth"
-            if ui.button(surf, (r.x + 10, by, 170, 26), f"DISPATCH  -{fuel} cr", size=12,
-                         enabled=idle is not None and units > 0 and s.credits >= fuel and drive_ok,
-                         tooltip=[f"Send the next idle freighter to {p.name}, hauling to {home}.",
-                                  f"Round trip ~{fmt_time(trip)}"]
-                         + ([] if drive_ok else [("Needs Fold Drives (Workshop > Fleet)", C.RED)])):
-                self.result(sim.dispatch(s, idle, p.key))
+            tip = [f"Send the next idle freighter to {p.name}, hauling to {home}.",
+                   f"Round trip ~{fmt_time(trip)}"]
+            if not drive_ok:
+                tip.append(("Needs Fold Drives (Workshop > Fleet)", C.RED))
+            on_credit = units > 0 and s.credits < fuel
+            if on_credit:
+                block = sim.advance_block(s, p.key)
+                short = fuel - int(s.credits)
+                label, enabled = "DISPATCH ON CREDIT", idle is not None and drive_ok and block is None
+                tip += [(f"Fuel costs {fuel} cr. Earth Command fronts the {short} cr you're missing "
+                         f"(+{U.FUEL_ADVANCE_FEE:.0%} fee).", C.AMBER),
+                        f"{U.DEBT_REPAY_SHARE:.0%} of every later payment goes to repaying it."]
+                if block:
+                    tip.append((f"Unavailable: {block}", C.RED))
+            else:
+                label, enabled = f"DISPATCH  -{fuel} cr", idle is not None and units > 0 and drive_ok
+            if ui.button(surf, (r.x + 10, by, 170, 26), label, size=12, enabled=enabled,
+                         color=C.AMBER if on_credit else C.CRT, tooltip=tip):
+                self.result(sim.dispatch(s, idle, p.key, advance=on_credit))
                 idle = sim.first_idle_ship(s)
+            if units:
+                sx = pygame.Rect(r.right - 118, r.y + 6, 108, 22)
+                worth = sim.on_site_value(s, p.key)
+                if self.confirm == ("onsite", p.key):
+                    if ui.button(surf, sx, "CONFIRM SALE", size=11, color=C.RED, sound="coin"):
+                        self.result(sim.sell_on_site(s, p.key))
+                        self.confirm = None
+                elif ui.button(surf, sx, "SELL ON-SITE", size=11, color=C.GOLD,
+                               tooltip=[("Local salvage broker", C.GOLD),
+                                        f"Sells this depot's cargo where it stands for ~{fmt_num(worth)} cr: "
+                                        f"{U.ON_SITE_SALE_RATE:.0%} of the "
+                                        f"{'Concord' if fold else 'Earth'} market price.",
+                                        "No freighter or fuel needed. A last resort when you're out of credits."]):
+                    self.confirm = ("onsite", p.key)
             if fold:
                 ry = r.y + 108
                 route = sim.freight_dest(s, p.key)
@@ -483,6 +517,16 @@ class TerminalScene(Scene):
                       f"{(0 if st.has('ks:dropship') else st.reentry) * 100:.0f}%", (fl.x + 12, fl.y + 14), 12,
                 C.CRT_DIM)
         area = pygame.Rect(fl.x + 8, fl.y + 34, fl.w - 16, fl.h - 42)
+        if s.debt > 0:
+            area = pygame.Rect(fl.x + 8, fl.y + 64, fl.w - 16, fl.h - 72)
+            ui.text(surf, f"FUEL ADVANCES OWED: {fmt_num(s.debt)} cr", (fl.x + 12, fl.y + 38), 12, C.RED, bold=True)
+            if ui.button(surf, (fl.right - 112, fl.y + 33, 100, 24), "REPAY NOW", size=11, color=C.GOLD,
+                         enabled=s.credits >= 1, sound="coin",
+                         tooltip=[f"Pay down the advance from your {fmt_num(s.credits)} cr on hand.",
+                                  f"Until it's repaid, Earth Command keeps {U.DEBT_REPAY_SHARE:.0%} "
+                                  "of every payment."]):
+                paid = s.repay_debt()
+                s.notify(f"Repaid {fmt_num(paid)} cr of fuel advances", C.GOLD, "coin")
         ships = s.fleet["ships"]
         off = ui.scroll("fleet", area, len(ships) * 46)
         ui.push_clip(surf, area)

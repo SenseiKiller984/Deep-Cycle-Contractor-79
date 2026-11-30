@@ -157,7 +157,27 @@ def ship_capacity(state) -> float:
     return st.ship_cap * (1.5 if st.has("ks:massslip") else 1.0)
 
 
-def dispatch(state, ship_index, planet_key):
+def advance_cap(state) -> float:
+    """Most Earth Command will front in fuel advances: always enough for a couple of runs on the
+    costliest licensed route."""
+    costs = [fuel_cost(state, p.key) for p in state.unlocked_planets()]
+    return max(2000.0, 2.5 * max(costs, default=0))
+
+
+def advance_block(state, planet_key):
+    """Why Earth Command won't front the fuel for this run (None if it will)."""
+    short = fuel_cost(state, planet_key) - state.credits
+    if short <= 0:
+        return "you can afford the fuel"
+    if depot_units(state.planets[planet_key]["depot"]) <= 0:
+        return "the depot is empty"
+    if state.debt + short * (1 + U.FUEL_ADVANCE_FEE) > advance_cap(state):
+        return "credit line exhausted - sell depot cargo on-site first"
+    return None
+
+
+def dispatch(state, ship_index, planet_key, advance=False):
+    """Launch a freighter. With ``advance``, Earth Command fronts any fuel you can't afford."""
     ships = state.fleet["ships"]
     if not (0 <= ship_index < len(ships)):
         return False, "No such freighter"
@@ -169,14 +189,24 @@ def dispatch(state, ship_index, planet_key):
     if is_fold(planet_key) and state.fleet["engine"] < U.FOLD_DRIVE:
         return False, "Second Sky freight needs Fold Drives (Workshop)"
     cost = fuel_cost(state, planet_key)
+    note = ""
     if state.credits < cost:
-        return False, f"Need {cost} cr for fuel"
+        if not advance:
+            return False, f"Need {cost} cr for fuel"
+        block = advance_block(state, planet_key)
+        if block:
+            return False, "No fuel advance: " + block
+        short = cost - max(0.0, state.credits)
+        state.debt += short * (1 + U.FUEL_ADVANCE_FEE)
+        state.totals["fuel_advances"] += 1
+        state.credits = cost            # Command covers the gap; the line below spends it
+        note = f", {int(short)} cr fronted by Earth Command"
     state.credits -= cost
     dest = freight_dest(state, planet_key)
     t = PLANET_BY_KEY[planet_key].travel / route_speed(state, planet_key) * route_mult(state, planet_key, dest)
     ship.update(state="outbound", planet=planet_key, t=t, total=t, cargo={}, dest=dest)
     where = " (Earth run)" if is_fold(planet_key) and dest == "earth" else ""
-    return True, f"{ship['name']} launched for {PLANET_BY_KEY[planet_key].name}{where} (-{cost} cr fuel)"
+    return True, f"{ship['name']} launched for {PLANET_BY_KEY[planet_key].name}{where} (-{cost} cr fuel{note})"
 
 
 def first_idle_ship(state):
@@ -719,6 +749,40 @@ def sell(state, key, n, refined=False):
     state.add_credits(total)
     state.totals["sold_units"] += n
     return total
+
+
+# ======================================================================================
+# stranded-contractor safety net
+# ======================================================================================
+def on_site_value(state, planet_key) -> float:
+    """What the local salvage broker pays for everything in a depot: a fraction of the home market
+    (Earth's price in the Prime universe, the Concord's in the Second Sky). No freighter needed."""
+    quote = concord_price if is_fold(planet_key) else price
+    total = 0.0
+    for k, n in state.planets[planet_key]["depot"].items():
+        if n > 0:
+            total += quote(state, base_key(k), is_ingot_key(k)) * n
+    return total * U.ON_SITE_SALE_RATE
+
+
+def sell_on_site(state, planet_key):
+    depot = state.planets[planet_key]["depot"]
+    units = depot_units(depot)
+    if units <= 0:
+        return False, "The depot is empty"
+    got = on_site_value(state, planet_key)
+    depot.clear()
+    state.add_credits(got)
+    state.totals["sold_on_site"] += units
+    return True, (f"Salvage broker bought {units} units on {PLANET_BY_KEY[planet_key].name} "
+                  f"for {int(got):,} cr ({U.ON_SITE_SALE_RATE:.0%} of market)")
+
+
+def short_on_fuel(state) -> bool:
+    """True when cargo is waiting in a depot but no loaded route's fuel is affordable."""
+    costs = [fuel_cost(state, p.key) for p in state.unlocked_planets()
+             if depot_units(state.planets[p.key]["depot"]) > 0]
+    return bool(costs) and state.credits < min(costs)
 
 
 def _tick_market(state, dt):

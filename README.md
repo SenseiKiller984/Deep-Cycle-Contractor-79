@@ -197,6 +197,20 @@ losses; upgrade drives (Chemical → Ion → Fusion → Antimatter → Fold), ba
 60%, quantum decay destroys 10–50% of the transfer; below 15%, resonance shockwaves can knock a gate
 offline.
 
+### Out of credits?
+You can't get permanently stuck, even with 0 credits and an empty vault:
+
+- **Dispatch on credit:** when a depot has cargo but you can't afford the fuel, its button becomes
+  **DISPATCH ON CREDIT**. Earth Command fronts the money you're missing for a 15% fee. Until the debt is
+  repaid, half of every later payment goes toward it, or you can pay it off with **REPAY NOW** in
+  Logistics. The credit line always covers at least two runs on your most expensive route.
+- **Sell on-site:** every depot with cargo has a **SELL ON-SITE** button. A local salvage broker buys the
+  cargo where it is, at 40% of the market price (Earth's, or the Concord's in the Second Sky). No
+  freighter or fuel is needed.
+- **Mining stays free:** when you're broke, the landing pad still recharges energy and patches the hull
+  up to 40%, and a destroyed rig is replaced at no charge.
+- Harvest, salvage and calibration contracts also pay credits directly in the field.
+
 ### The Constellation of the Contractor
 There are 1,289 nodes in six branches — Extraction (red), Logistics (gold), Teleportation (purple),
 Metallurgy (teal), Swarms (blue) and Adaptation (green):
